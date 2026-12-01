@@ -1,6 +1,10 @@
-# discord_bot
+<p align="center">
+  <img src="assets/logo.png" alt="Aperture logo" width="128">
+</p>
 
-A Discord bot for moderation, an economy and activity points, written in Rust with
+<h1 align="center">Aperture</h1>
+
+Aperture is a Discord bot for moderation, an economy and activity points, written in Rust with
 [Serenity](https://github.com/serenity-rs/serenity) and [Poise](https://github.com/serenity-rs/poise).
 Data is stored in SQLite, so there's no database server to run.
 

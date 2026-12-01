@@ -68,7 +68,7 @@ fn overview_embed() -> CreateEmbed {
         "Pick a category below to see its commands.\n\n{}",
         lines.join("\n")
     ))
-    .title("Help")
+    .title("Aperture · Help")
     .footer(ui::footer(
         "Commands you don't have permission for are hidden in Discord's command list",
     ))
