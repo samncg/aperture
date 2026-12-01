@@ -1,0 +1,298 @@
+use std::time::Duration;
+
+use poise::CreateReply;
+use poise::serenity_prelude as serenity;
+use serenity::{
+    ComponentInteractionCollector, ComponentInteractionDataKind, CreateActionRow, CreateEmbed,
+    CreateEmbedAuthor, CreateInteractionResponse, CreateInteractionResponseMessage,
+    CreateSelectMenu, CreateSelectMenuKind, CreateSelectMenuOption, PremiumTier, RoleId, User,
+};
+
+use super::{CATEGORIES, guild_id};
+use crate::data::{Context, Error};
+use crate::db;
+use crate::error::bail;
+use crate::levels::level_for_points;
+use crate::ui;
+
+const HELP_TIMEOUT: Duration = Duration::from_secs(300);
+
+fn category_blurb(category: &str) -> &'static str {
+    match category {
+        "General" => "Info about members and the server",
+        "Moderation" => "Warn, time out, kick, ban and clean up",
+        "Cases" => "Look up and manage moderation history",
+        "Automod" => "Filter invites, links, spam and words",
+        "Economy" => "Earn, send and gamble coins",
+        "Shop" => "Spend coins on items and roles",
+        "Levels" => "Activity points, levels and role rewards",
+        "Settings" => "Logs, currency and warning escalations",
+        _ => "",
+    }
+}
+
+/// (usage, description) for each command in a category, with subcommands spelled out.
+fn commands_in(ctx: Context<'_>, category: &str) -> Vec<(String, String)> {
+    let mut commands = Vec::new();
+    for command in &ctx.framework().options().commands {
+        if command.hide_in_help || command.category.as_deref() != Some(category) {
+            continue;
+        }
+        if command.subcommands.is_empty() {
+            commands.push((
+                format!("/{}", command.name),
+                command
+                    .description
+                    .as_deref()
+                    .unwrap_or_default()
+                    .to_string(),
+            ));
+        } else {
+            for sub in &command.subcommands {
+                commands.push((
+                    format!("/{} {}", command.name, sub.name),
+                    sub.description.as_deref().unwrap_or_default().to_string(),
+                ));
+            }
+        }
+    }
+    commands
+}
+
+fn overview_embed() -> CreateEmbed {
+    let lines: Vec<String> = CATEGORIES
+        .iter()
+        .map(|c| format!("**{c}** Â· {}", category_blurb(c)))
+        .collect();
+    ui::info(format!(
+        "Pick a category below to see its commands.\n\n{}",
+        lines.join("\n")
+    ))
+    .title("Help")
+    .footer(ui::footer(
+        "Commands you don't have permission for are hidden in Discord's command list",
+    ))
+}
+
+fn category_embed(ctx: Context<'_>, category: &str) -> CreateEmbed {
+    let lines: Vec<String> = commands_in(ctx, category)
+        .into_iter()
+        .map(|(usage, description)| format!("`{usage}` Â· {description}"))
+        .collect();
+    ui::info(lines.join("\n")).title(category)
+}
+
+fn category_menu(id: &str, selected: Option<&str>) -> Vec<CreateActionRow> {
+    let options = CATEGORIES
+        .iter()
+        .map(|c| {
+            CreateSelectMenuOption::new(*c, *c)
+                .description(category_blurb(c))
+                .default_selection(selected == Some(*c))
+        })
+        .collect();
+    vec![CreateActionRow::SelectMenu(
+        CreateSelectMenu::new(id, CreateSelectMenuKind::String { options })
+            .placeholder("Choose a category"),
+    )]
+}
+
+/// Show everything the bot can do
+#[poise::command(slash_command, category = "General")]
+pub async fn help(ctx: Context<'_>) -> Result<(), Error> {
+    let menu_id = format!("{}:help", ctx.id());
+    let mut current = overview_embed();
+    let handle = ctx
+        .send(
+            CreateReply::default()
+                .embed(current.clone())
+                .components(category_menu(&menu_id, None))
+                .ephemeral(true),
+        )
+        .await?;
+
+    while let Some(press) = ComponentInteractionCollector::new(ctx)
+        .filter({
+            let menu_id = menu_id.clone();
+            move |press| press.data.custom_id == menu_id
+        })
+        .timeout(HELP_TIMEOUT)
+        .await
+    {
+        let ComponentInteractionDataKind::StringSelect { values } = &press.data.kind else {
+            continue;
+        };
+        let Some(category) = values.first() else {
+            continue;
+        };
+        current = category_embed(ctx, category);
+        press
+            .create_response(
+                ctx,
+                CreateInteractionResponse::UpdateMessage(
+                    CreateInteractionResponseMessage::new()
+                        .embed(current.clone())
+                        .components(category_menu(&menu_id, Some(category))),
+                ),
+            )
+            .await?;
+    }
+
+    handle
+        .edit(
+            ctx,
+            CreateReply::default().embed(current).components(Vec::new()),
+        )
+        .await?;
+    Ok(())
+}
+
+/// Check that the bot is responding
+#[poise::command(slash_command, category = "General")]
+pub async fn ping(ctx: Context<'_>) -> Result<(), Error> {
+    let latency = ctx.ping().await;
+    let text = if latency.is_zero() {
+        "**Pong.** Latency shows up once the connection has settled.".to_string()
+    } else {
+        format!("**Pong.** Gateway latency {} ms.", latency.as_millis())
+    };
+    ui::send(ctx, ui::info(text)).await
+}
+
+/// Show details about a member
+#[poise::command(slash_command, guild_only, category = "General")]
+pub async fn userinfo(
+    ctx: Context<'_>,
+    #[description = "Member to look up"] member: Option<User>,
+) -> Result<(), Error> {
+    let user = member.as_ref().unwrap_or_else(|| ctx.author());
+    let guild_id = guild_id(ctx)?;
+    let target = guild_id.member(ctx, user.id).await.ok();
+    let row = db::members::get(&ctx.data().db, guild_id, user.id).await?;
+    let currency = ctx.data().config(guild_id).await?.currency_name.clone();
+
+    let mut embed = ui::profile(user)
+        .thumbnail(user.face())
+        .field("User", format!("<@{0}>\n`{0}`", user.id), true)
+        .field(
+            "Account created",
+            ui::timestamp(user.id.created_at().unix_timestamp(), 'R'),
+            true,
+        );
+
+    embed = match target.as_ref().and_then(|m| m.joined_at) {
+        Some(joined) => embed.field("Joined", ui::timestamp(joined.unix_timestamp(), 'R'), true),
+        None => embed.field("Joined", "Not in this server", true),
+    };
+
+    embed = embed
+        .field(
+            "Level",
+            format!(
+                "{} Â· {} points",
+                level_for_points(row.points),
+                ui::num(row.points)
+            ),
+            true,
+        )
+        .field("Balance", ui::money(row.balance, &currency), true);
+
+    if let Some(target) = &target {
+        let mut roles: Vec<(u16, RoleId)> = match ctx.guild() {
+            Some(guild) => target
+                .roles
+                .iter()
+                .filter_map(|id| guild.roles.get(id).map(|r| (r.position, *id)))
+                .collect(),
+            None => Vec::new(),
+        };
+        roles.sort_by_key(|(position, _)| std::cmp::Reverse(*position));
+        let mut text: Vec<String> = roles
+            .iter()
+            .take(15)
+            .map(|(_, id)| format!("<@&{id}>"))
+            .collect();
+        if roles.len() > 15 {
+            text.push(format!("and {} more", roles.len() - 15));
+        }
+        let text = if text.is_empty() {
+            "None".to_string()
+        } else {
+            text.join(" ")
+        };
+        embed = embed.field(format!("Roles ({})", roles.len()), text, false);
+    }
+
+    if user.bot {
+        embed = embed.footer(ui::footer("Bot account"));
+    }
+    ui::send(ctx, embed).await
+}
+
+/// Show details about this server
+#[poise::command(slash_command, guild_only, category = "General")]
+pub async fn serverinfo(ctx: Context<'_>) -> Result<(), Error> {
+    let (name, icon, owner, members, channels, roles, tier, boosts, id) = {
+        let Some(guild) = ctx.guild() else {
+            bail!("I couldn't load this server's details. Try again in a moment.");
+        };
+        (
+            guild.name.clone(),
+            guild.icon_url(),
+            guild.owner_id,
+            guild.member_count,
+            guild.channels.len(),
+            guild.roles.len(),
+            guild.premium_tier,
+            guild.premium_subscription_count.unwrap_or(0),
+            guild.id,
+        )
+    };
+    let tier = match tier {
+        PremiumTier::Tier1 => 1,
+        PremiumTier::Tier2 => 2,
+        PremiumTier::Tier3 => 3,
+        _ => 0,
+    };
+
+    let mut author = CreateEmbedAuthor::new(&name);
+    if let Some(icon) = &icon {
+        author = author.icon_url(icon);
+    }
+    let mut embed = CreateEmbed::new()
+        .colour(ui::NEUTRAL)
+        .author(author)
+        .field("Owner", format!("<@{owner}>"), true)
+        .field("Members", ui::num(members as i64), true)
+        .field(
+            "Created",
+            ui::timestamp(id.created_at().unix_timestamp(), 'D'),
+            true,
+        )
+        .field("Channels", ui::num(channels as i64), true)
+        .field("Roles", ui::num(roles as i64), true)
+        .field(
+            "Boosts",
+            format!("{} Â· level {tier}", ui::num(boosts as i64)),
+            true,
+        )
+        .footer(ui::footer(format!("ID {id}")));
+    if let Some(icon) = icon {
+        embed = embed.thumbnail(icon);
+    }
+    ui::send(ctx, embed).await
+}
+
+/// Show a member's avatar in full size
+#[poise::command(slash_command, category = "General")]
+pub async fn avatar(
+    ctx: Context<'_>,
+    #[description = "Whose avatar"] member: Option<User>,
+) -> Result<(), Error> {
+    let user = member.as_ref().unwrap_or_else(|| ctx.author());
+    let url = user.face();
+    let embed = ui::profile(user)
+        .description(format!("[Open original]({url})"))
+        .image(url);
+    ui::send(ctx, embed).await
+}

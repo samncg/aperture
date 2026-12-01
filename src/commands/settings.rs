@@ -1,0 +1,335 @@
+use poise::serenity_prelude as serenity;
+use serenity::{ChannelId, CreateMessage, GuildChannel};
+
+use super::{autocomplete_duration, guild_id, save_setting};
+use crate::data::{Context, Error};
+use crate::db::SqlId;
+use crate::db::config::Setting;
+use crate::db::moderation::{self as cases_db, Escalation};
+use crate::error::bail;
+use crate::moderation::{Action, MAX_TIMEOUT_SECS};
+use crate::{ui, util};
+
+/// View and change this server's settings
+#[poise::command(
+    slash_command,
+    guild_only,
+    category = "Settings",
+    default_member_permissions = "MANAGE_GUILD",
+    subcommands("view", "modlog", "messagelog", "levelups", "currency", "dms"),
+    subcommand_required
+)]
+pub async fn config(_ctx: Context<'_>) -> Result<(), Error> {
+    Ok(())
+}
+
+fn channel_or_off(channel: Option<i64>) -> String {
+    channel.map_or("Off".to_string(), |c| format!("<#{c}>"))
+}
+
+/// Show all settings
+#[poise::command(slash_command, guild_only)]
+async fn view(ctx: Context<'_>) -> Result<(), Error> {
+    let guild_id = guild_id(ctx)?;
+    let config = ctx.data().config(guild_id).await?;
+    let escalations = cases_db::escalations(&ctx.data().db, guild_id).await?;
+
+    let levelups = match (config.levelup_messages, config.levelup_channel) {
+        (false, _) => "Off".to_string(),
+        (true, Some(channel)) => format!("On · in <#{channel}>"),
+        (true, None) => "On · where the member chatted".to_string(),
+    };
+    let automod_rules = [
+        config.automod_invites,
+        config.automod_links,
+        config.automod_spam,
+        config.automod_max_mentions > 0,
+        !config.blocked_words.is_empty(),
+    ]
+    .iter()
+    .filter(|on| **on)
+    .count() as i64;
+
+    let lines = [
+        format!("**Mod log** {}", channel_or_off(config.mod_log_channel)),
+        format!(
+            "**Message log** {}",
+            channel_or_off(config.message_log_channel)
+        ),
+        format!("**Level-up messages** {levelups}"),
+        format!("**Currency** {}", config.currency_name),
+        format!(
+            "**DM members about actions** {}",
+            if config.dm_on_action { "On" } else { "Off" }
+        ),
+        format!(
+            "**Automod** {} · `/automod status`",
+            if automod_rules == 0 {
+                "Off".to_string()
+            } else {
+                ui::plural(automod_rules, "rule") + " on"
+            }
+        ),
+        format!(
+            "**Escalations** {} · `/escalation list`",
+            ui::plural(escalations.len() as i64, "rule")
+        ),
+    ];
+    ui::send_private(ctx, ui::info(lines.join("\n")).title("Settings")).await
+}
+
+/// Checks the bot can post in a log channel by sending a short confirmation there.
+async fn test_log_channel(
+    ctx: Context<'_>,
+    channel: ChannelId,
+    purpose: &str,
+) -> Result<(), Error> {
+    let embed = ui::info(format!("{purpose} will be logged here."));
+    if channel
+        .send_message(ctx, CreateMessage::new().embed(embed))
+        .await
+        .is_err()
+    {
+        bail!(
+            "I can't post in <#{channel}>. Give me **View Channel**, **Send Messages** and **Embed Links** there."
+        );
+    }
+    Ok(())
+}
+
+/// Choose where moderation actions are logged
+#[poise::command(slash_command, guild_only)]
+async fn modlog(
+    ctx: Context<'_>,
+    #[description = "Log channel. Leave empty to turn the mod log off."]
+    #[channel_types("Text")]
+    channel: Option<GuildChannel>,
+) -> Result<(), Error> {
+    if let Some(channel) = &channel {
+        test_log_channel(ctx, channel.id, "Moderation actions and automod removals").await?;
+    }
+    save_setting(ctx, Setting::ModLog(channel.as_ref().map(|c| c.id.sql()))).await?;
+    let text = match channel {
+        Some(c) => format!("Moderation actions will be logged in <#{}>.", c.id),
+        None => "The mod log is off.".to_string(),
+    };
+    ui::send_private(ctx, ui::success(text)).await
+}
+
+/// Choose where deleted and edited messages are logged
+#[poise::command(slash_command, guild_only)]
+async fn messagelog(
+    ctx: Context<'_>,
+    #[description = "Log channel. Leave empty to turn the message log off."]
+    #[channel_types("Text")]
+    channel: Option<GuildChannel>,
+) -> Result<(), Error> {
+    if let Some(channel) = &channel {
+        test_log_channel(ctx, channel.id, "Deleted and edited messages").await?;
+    }
+    save_setting(
+        ctx,
+        Setting::MessageLog(channel.as_ref().map(|c| c.id.sql())),
+    )
+    .await?;
+    let text = match channel {
+        Some(c) => format!("Deleted and edited messages will be logged in <#{}>.", c.id),
+        None => "The message log is off.".to_string(),
+    };
+    ui::send_private(ctx, ui::success(text)).await
+}
+
+/// Choose whether and where level-ups are announced
+#[poise::command(slash_command, guild_only)]
+async fn levelups(
+    ctx: Context<'_>,
+    #[description = "Announce level-ups?"] enabled: bool,
+    #[description = "Post them in this channel instead of where the member chatted"]
+    #[channel_types("Text")]
+    channel: Option<GuildChannel>,
+) -> Result<(), Error> {
+    save_setting(ctx, Setting::LevelupMessages(enabled)).await?;
+    save_setting(
+        ctx,
+        Setting::LevelupChannel(channel.as_ref().map(|c| c.id.sql())),
+    )
+    .await?;
+    let text = match (enabled, channel) {
+        (false, _) => {
+            "Level-up messages are off. Members still earn points, coins and roles.".to_string()
+        }
+        (true, Some(c)) => format!("Level-ups will be announced in <#{}>.", c.id),
+        (true, None) => "Level-ups will be announced where the member chatted.".to_string(),
+    };
+    ui::send_private(ctx, ui::success(text)).await
+}
+
+/// Rename the server's currency
+#[poise::command(slash_command, guild_only)]
+async fn currency(
+    ctx: Context<'_>,
+    #[description = "Currency name, e.g. coins, gems or credits"]
+    #[min_length = 1]
+    #[max_length = 20]
+    name: String,
+) -> Result<(), Error> {
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        bail!("Give the currency a name.");
+    }
+    save_setting(ctx, Setting::Currency(name.clone())).await?;
+    ui::send_private(
+        ctx,
+        ui::success(format!("The currency is now called **{name}**.")),
+    )
+    .await
+}
+
+/// Choose whether members get a DM when they're warned, timed out, kicked or banned
+#[poise::command(slash_command, guild_only)]
+async fn dms(
+    ctx: Context<'_>,
+    #[description = "Send the DMs?"] enabled: bool,
+) -> Result<(), Error> {
+    save_setting(ctx, Setting::DmOnAction(enabled)).await?;
+    let text = if enabled {
+        "Members will get a DM explaining actions taken against them."
+    } else {
+        "Members won't be messaged about actions."
+    };
+    ui::send_private(ctx, ui::success(text)).await
+}
+
+#[derive(Debug, Clone, Copy, poise::ChoiceParameter)]
+pub enum EscalationAction {
+    Timeout,
+    Kick,
+    Ban,
+}
+
+/// Punish members automatically when warnings pile up
+#[poise::command(
+    slash_command,
+    guild_only,
+    category = "Settings",
+    default_member_permissions = "MANAGE_GUILD",
+    subcommands("escalation_set", "escalation_remove", "escalation_list"),
+    subcommand_required
+)]
+pub async fn escalation(_ctx: Context<'_>) -> Result<(), Error> {
+    Ok(())
+}
+
+fn describe(rule: &Escalation) -> String {
+    let action = Action::from_key(&rule.action).unwrap_or(Action::Warn);
+    match rule.duration_secs {
+        Some(secs) => format!(
+            "{} for {}",
+            action.past_tense(),
+            util::format_duration(secs as u64)
+        ),
+        None if action == Action::Ban => "banned permanently".to_string(),
+        None => action.past_tense().to_string(),
+    }
+}
+
+/// Set what happens when a member reaches a number of warnings
+#[poise::command(slash_command, guild_only, rename = "set")]
+async fn escalation_set(
+    ctx: Context<'_>,
+    #[description = "Number of active warnings"]
+    #[min = 1]
+    #[max = 50]
+    warnings: i64,
+    #[description = "What happens to them"] action: EscalationAction,
+    #[description = "For timeouts and bans, e.g. 1h or 7d. Bans without one are permanent."]
+    #[autocomplete = "autocomplete_duration"]
+    duration: Option<String>,
+) -> Result<(), Error> {
+    let secs = match duration.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+        Some(input) => Some(util::parse_duration(input).ok_or_else(|| {
+            crate::error::user_error(format!(
+                "I couldn't read **{input}** as a duration. Try something like `1h` or `7d`."
+            ))
+        })?),
+        None => None,
+    };
+
+    let (action, duration_secs) = match action {
+        EscalationAction::Timeout => {
+            let secs = secs.unwrap_or(util::HOUR);
+            if secs > MAX_TIMEOUT_SECS {
+                bail!("Timeouts can last at most 28 days.");
+            }
+            (Action::Timeout, Some(secs as i64))
+        }
+        EscalationAction::Kick => (Action::Kick, None),
+        EscalationAction::Ban => (Action::Ban, secs.map(|s| s as i64)),
+    };
+
+    let rule = Escalation {
+        warnings,
+        action: action.key().to_string(),
+        duration_secs,
+    };
+    cases_db::set_escalation(&ctx.data().db, guild_id(ctx)?, &rule).await?;
+    ui::send_private(
+        ctx,
+        ui::success(format!(
+            "At **{}**, members will be **{}**.",
+            ui::plural(warnings, "warning"),
+            describe(&rule)
+        )),
+    )
+    .await
+}
+
+/// Remove an escalation rule
+#[poise::command(slash_command, guild_only, rename = "remove")]
+async fn escalation_remove(
+    ctx: Context<'_>,
+    #[description = "The warning count of the rule to remove"]
+    #[min = 1]
+    #[max = 50]
+    warnings: i64,
+) -> Result<(), Error> {
+    if !cases_db::remove_escalation(&ctx.data().db, guild_id(ctx)?, warnings).await? {
+        bail!("There's no rule for {}.", ui::plural(warnings, "warning"));
+    }
+    ui::send_private(
+        ctx,
+        ui::success(format!(
+            "Removed the rule for {}.",
+            ui::plural(warnings, "warning")
+        )),
+    )
+    .await
+}
+
+/// List escalation rules
+#[poise::command(slash_command, guild_only, rename = "list")]
+async fn escalation_list(ctx: Context<'_>) -> Result<(), Error> {
+    let rules = cases_db::escalations(&ctx.data().db, guild_id(ctx)?).await?;
+    let text = if rules.is_empty() {
+        "No escalation rules yet. Add one with `/escalation set`.".to_string()
+    } else {
+        rules
+            .iter()
+            .map(|rule| {
+                format!(
+                    "**{}** · {}",
+                    ui::plural(rule.warnings, "warning"),
+                    describe(rule)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    ui::send_private(
+        ctx,
+        ui::info(text).title("Escalations").footer(ui::footer(
+            "Rules apply when a /warn brings a member to that count",
+        )),
+    )
+    .await
+}

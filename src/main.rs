@@ -1,0 +1,132 @@
+mod commands;
+mod data;
+mod db;
+mod error;
+mod events;
+mod levels;
+mod moderation;
+mod paginate;
+mod tasks;
+mod ui;
+mod util;
+
+use std::env;
+
+use poise::serenity_prelude as serenity;
+use serenity::{CreateAllowedMentions, GatewayIntents, GuildId, User};
+use tracing::{error, info};
+use tracing_subscriber::EnvFilter;
+
+use crate::data::Data;
+
+#[tokio::main]
+async fn main() {
+    dotenvy::dotenv().ok();
+
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("info,serenity=warn")),
+        )
+        .init();
+
+    let Ok(token) = env::var("DISCORD_TOKEN") else {
+        error!("DISCORD_TOKEN is not set. Copy .env.example to .env and paste your bot token.");
+        std::process::exit(1);
+    };
+
+    let database_url = env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:bot.db".to_string());
+    let pool = match db::connect(&database_url).await {
+        Ok(pool) => pool,
+        Err(e) => {
+            error!("Couldn't open the database at {database_url}: {e}");
+            std::process::exit(1);
+        }
+    };
+    let data = Data::new(pool);
+    let dev_guild = dev_guild_id();
+
+    let framework = poise::Framework::builder()
+        .options(poise::FrameworkOptions {
+            commands: commands::all(),
+            on_error: |error| Box::pin(error::on_error(error)),
+            event_handler: |framework, event| Box::pin(events::handle(framework, event)),
+            // Never ping anyone from bot replies.
+            allowed_mentions: Some(CreateAllowedMentions::new()),
+            ..Default::default()
+        })
+        .setup(move |ctx, ready, framework| {
+            Box::pin(async move {
+                let commands = &framework.options().commands;
+                match dev_guild {
+                    Some(guild_id) => {
+                        poise::builtins::register_in_guild(ctx, commands, guild_id).await?;
+                        info!("Registered {} commands in guild {guild_id}", commands.len());
+                    }
+                    None => {
+                        poise::builtins::register_globally(ctx, commands).await?;
+                        info!("Registered {} commands globally", commands.len());
+                    }
+                }
+
+                let bot = User::clone(&ready.user);
+                tasks::spawn_temp_ban_expiry(ctx.http.clone(), data.clone(), bot);
+                Ok(data)
+            })
+        })
+        .build();
+
+    // MESSAGE_CONTENT is privileged: turn it on in the Developer Portal (Bot page).
+    let intents = GatewayIntents::GUILDS
+        | GatewayIntents::GUILD_MESSAGES
+        | GatewayIntents::MESSAGE_CONTENT
+        | GatewayIntents::GUILD_MODERATION;
+
+    // Keep recent messages so deleted and edited messages can be shown in the log.
+    let mut cache_settings = serenity::cache::Settings::default();
+    cache_settings.max_messages = 200;
+
+    let mut client = match serenity::ClientBuilder::new(token, intents)
+        .framework(framework)
+        .cache_settings(cache_settings)
+        .await
+    {
+        Ok(client) => client,
+        Err(e) => {
+            error!("Error creating client: {e}");
+            std::process::exit(1);
+        }
+    };
+
+    let shard_manager = client.shard_manager.clone();
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            info!("Shutting down");
+            shard_manager.shutdown_all().await;
+        }
+    });
+
+    if let Err(e) = client.start().await {
+        if matches!(
+            e,
+            serenity::Error::Gateway(serenity::GatewayError::DisallowedGatewayIntents)
+        ) {
+            error!(
+                "Discord rejected the gateway intents. Open the Developer Portal → your app → Bot, \
+                 and turn on \"Message Content Intent\"."
+            );
+        } else {
+            error!("Client error: {e}");
+        }
+        std::process::exit(1);
+    }
+}
+
+/// With GUILD_ID set, commands register to that one server and update instantly.
+fn dev_guild_id() -> Option<GuildId> {
+    env::var("GUILD_ID")
+        .ok()
+        .and_then(|id| id.trim().parse::<u64>().ok())
+        .filter(|id| *id != 0)
+        .map(GuildId::new)
+}

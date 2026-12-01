@@ -1,0 +1,9 @@
+/target
+
+# Secrets
+.env
+
+# Local database
+*.db
+*.db-wal
+*.db-shm

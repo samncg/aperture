@@ -1,0 +1,3 @@
+# Keep LF everywhere. sqlx checksums migration files, so their bytes must not
+# change between machines.
+* text=auto eol=lf
