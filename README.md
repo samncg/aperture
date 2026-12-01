@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="assets/logo.png" alt="Aperture logo" width="128">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo.png">
+    <img src="assets/logo-dark.png" alt="Aperture logo" width="128">
+  </picture>
 </p>
 
 <h1 align="center">Aperture</h1>
