@@ -1,12 +1,15 @@
 mod commands;
+mod components;
 mod data;
 mod db;
 mod error;
 mod events;
 mod levels;
+mod modal;
 mod moderation;
 mod paginate;
 mod tasks;
+mod template;
 mod ui;
 mod util;
 
@@ -70,17 +73,21 @@ async fn main() {
                 }
 
                 let bot = User::clone(&ready.user);
-                tasks::spawn_temp_ban_expiry(ctx.http.clone(), data.clone(), bot);
+                tasks::spawn(ctx.clone(), data.clone(), bot);
                 Ok(data)
             })
         })
         .build();
 
-    // MESSAGE_CONTENT is privileged: turn it on in the Developer Portal (Bot page).
+    // MESSAGE_CONTENT and GUILD_MEMBERS are privileged: turn them on in the
+    // Developer Portal (Bot page → Privileged Gateway Intents).
     let intents = GatewayIntents::GUILDS
+        | GatewayIntents::GUILD_MEMBERS
         | GatewayIntents::GUILD_MESSAGES
         | GatewayIntents::MESSAGE_CONTENT
-        | GatewayIntents::GUILD_MODERATION;
+        | GatewayIntents::GUILD_MODERATION
+        | GatewayIntents::GUILD_VOICE_STATES
+        | GatewayIntents::GUILD_MESSAGE_REACTIONS;
 
     // Keep recent messages so deleted and edited messages can be shown in the log.
     let mut cache_settings = serenity::cache::Settings::default();
@@ -113,7 +120,7 @@ async fn main() {
         ) {
             error!(
                 "Discord rejected the gateway intents. Open the Developer Portal → your app → Bot, \
-                 and turn on \"Message Content Intent\"."
+                 and turn on \"Server Members Intent\" and \"Message Content Intent\"."
             );
         } else {
             error!("Client error: {e}");

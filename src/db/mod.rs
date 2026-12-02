@@ -1,8 +1,10 @@
+pub mod community;
 pub mod config;
 pub mod levels;
 pub mod members;
 pub mod moderation;
 pub mod shop;
+pub mod utility;
 
 use std::str::FromStr;
 use std::time::Duration;
@@ -66,3 +68,6 @@ pub fn channel_id(id: i64) -> serenity::ChannelId {
 pub fn role_id(id: i64) -> serenity::RoleId {
     serenity::RoleId::new(id as u64)
 }
+
+#[cfg(test)]
+mod tests;

@@ -113,6 +113,45 @@ pub const MISSING_PERMISSIONS: isize = 50013;
 pub const UNKNOWN_MEMBER: isize = 10007;
 pub const UNKNOWN_BAN: isize = 10026;
 
+/// Parses a UTC date like `2026-12-31` or `2026-12-31 18:30` into Unix seconds.
+pub fn parse_utc_datetime(input: &str) -> Option<i64> {
+    let input = input
+        .trim()
+        .trim_end_matches("UTC")
+        .trim_end_matches("utc")
+        .trim();
+    let (date, time) = match input.split_once([' ', 'T']) {
+        Some((date, time)) => (date, Some(time.trim())),
+        None => (input, None),
+    };
+    let mut parts = date.split('-');
+    let year: i64 = parts.next()?.parse().ok()?;
+    let month: i64 = parts.next()?.parse().ok()?;
+    let day: i64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let (hour, minute) = match time {
+        Some(time) => {
+            let (h, m) = time.split_once(':')?;
+            (h.parse::<i64>().ok()?, m.parse::<i64>().ok()?)
+        }
+        None => (0, 0),
+    };
+    if !(0..24).contains(&hour) || !(0..60).contains(&minute) {
+        return None;
+    }
+    // Days since 1970-01-01 (Howard Hinnant's days_from_civil).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hour * 3600 + minute * 60)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,6 +169,22 @@ mod tests {
         assert_eq!(parse_duration("soon"), None);
         assert_eq!(parse_duration("0m"), None);
         assert_eq!(parse_duration("5 lightyears"), None);
+    }
+
+    #[test]
+    fn parses_dates() {
+        assert_eq!(parse_utc_datetime("1970-01-01"), Some(0));
+        assert_eq!(parse_utc_datetime("2026-12-02"), Some(1_796_169_600));
+        assert_eq!(
+            parse_utc_datetime("2026-12-02 18:30"),
+            Some(1_796_169_600 + 66_600)
+        );
+        assert_eq!(
+            parse_utc_datetime("2026-12-02 18:30 UTC"),
+            Some(1_796_169_600 + 66_600)
+        );
+        assert_eq!(parse_utc_datetime("2026-13-01"), None);
+        assert_eq!(parse_utc_datetime("tomorrow"), None);
     }
 
     #[test]

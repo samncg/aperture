@@ -23,10 +23,14 @@ fn category_blurb(category: &str) -> &'static str {
         "Moderation" => "Warn, time out, kick, ban and clean up",
         "Cases" => "Look up and manage moderation history",
         "Automod" => "Filter invites, links, spam and words",
-        "Economy" => "Earn, send and gamble coins",
-        "Shop" => "Spend coins on items and roles",
+        "Protection" => "Raid protection and ban appeals",
+        "Economy" => "Earn, bank and send coins",
+        "Games" => "Bet coins on coinflip, dice, slots and blackjack",
+        "Shop" => "Spend coins on roles and usable items",
         "Levels" => "Activity points, levels and role rewards",
-        "Settings" => "Logs, currency and warning escalations",
+        "Community" => "Welcomes, role panels, tickets, giveaways, starboard",
+        "Utility" => "Reminders, announcements, custom messages, countdowns",
+        "Settings" => "Logs, currency, warnings and escalations",
         _ => "",
     }
 }
@@ -38,7 +42,18 @@ fn commands_in(ctx: Context<'_>, category: &str) -> Vec<(String, String)> {
         if command.hide_in_help || command.category.as_deref() != Some(category) {
             continue;
         }
-        if command.subcommands.is_empty() {
+        if command.slash_action.is_none() {
+            if let Some(name) = &command.context_menu_name {
+                commands.push((
+                    format!("Right-click › {name}"),
+                    command
+                        .description
+                        .as_deref()
+                        .unwrap_or_default()
+                        .to_string(),
+                ));
+            }
+        } else if command.subcommands.is_empty() {
             commands.push((
                 format!("/{}", command.name),
                 command
@@ -62,7 +77,7 @@ fn commands_in(ctx: Context<'_>, category: &str) -> Vec<(String, String)> {
 fn overview_embed() -> CreateEmbed {
     let lines: Vec<String> = CATEGORIES
         .iter()
-        .map(|c| format!("**{c}** Â· {}", category_blurb(c)))
+        .map(|c| format!("**{c}** · {}", category_blurb(c)))
         .collect();
     ui::info(format!(
         "Pick a category below to see its commands.\n\n{}",
@@ -77,7 +92,7 @@ fn overview_embed() -> CreateEmbed {
 fn category_embed(ctx: Context<'_>, category: &str) -> CreateEmbed {
     let lines: Vec<String> = commands_in(ctx, category)
         .into_iter()
-        .map(|(usage, description)| format!("`{usage}` Â· {description}"))
+        .map(|(usage, description)| format!("`{usage}` · {description}"))
         .collect();
     ui::info(lines.join("\n")).title(category)
 }
@@ -166,6 +181,12 @@ pub async fn userinfo(
     #[description = "Member to look up"] member: Option<User>,
 ) -> Result<(), Error> {
     let user = member.as_ref().unwrap_or_else(|| ctx.author());
+    let embed = userinfo_embed(ctx, user).await?;
+    ui::send(ctx, embed).await
+}
+
+/// The member card shared by `/userinfo` and the "User info" right-click action.
+pub async fn userinfo_embed(ctx: Context<'_>, user: &User) -> Result<CreateEmbed, Error> {
     let guild_id = guild_id(ctx)?;
     let target = guild_id.member(ctx, user.id).await.ok();
     let row = db::members::get(&ctx.data().db, guild_id, user.id).await?;
@@ -189,13 +210,21 @@ pub async fn userinfo(
         .field(
             "Level",
             format!(
-                "{} Â· {} points",
+                "{} · {} points",
                 level_for_points(row.points),
                 ui::num(row.points)
             ),
             true,
         )
-        .field("Balance", ui::money(row.balance, &currency), true);
+        .field(
+            "Coins",
+            format!(
+                "{} · {} banked",
+                ui::money(row.balance, &currency),
+                ui::num(row.bank)
+            ),
+            true,
+        );
 
     if let Some(target) = &target {
         let mut roles: Vec<(u16, RoleId)> = match ctx.guild() {
@@ -226,7 +255,7 @@ pub async fn userinfo(
     if user.bot {
         embed = embed.footer(ui::footer("Bot account"));
     }
-    ui::send(ctx, embed).await
+    Ok(embed)
 }
 
 /// Show details about this server
@@ -273,7 +302,7 @@ pub async fn serverinfo(ctx: Context<'_>) -> Result<(), Error> {
         .field("Roles", ui::num(roles as i64), true)
         .field(
             "Boosts",
-            format!("{} Â· level {tier}", ui::num(boosts as i64)),
+            format!("{} · level {tier}", ui::num(boosts as i64)),
             true,
         )
         .footer(ui::footer(format!("ID {id}")));

@@ -3,8 +3,8 @@
 
 use poise::serenity_prelude as serenity;
 use serenity::{
-    ChannelId, Colour, CreateEmbed, CreateEmbedAuthor, CreateEmbedFooter, CreateMessage,
-    EditMember, GuildId, Http, Timestamp, User,
+    ButtonStyle, ChannelId, Colour, CreateActionRow, CreateButton, CreateEmbed, CreateEmbedAuthor,
+    CreateEmbedFooter, CreateMessage, EditMember, GuildId, Http, Timestamp, User, UserId,
 };
 use tracing::warn;
 
@@ -25,6 +25,8 @@ pub enum Action {
     Kick,
     Ban,
     Unban,
+    /// A private moderator note. Nothing happens to the member.
+    Note,
 }
 
 impl Action {
@@ -36,6 +38,7 @@ impl Action {
             Self::Kick => "kick",
             Self::Ban => "ban",
             Self::Unban => "unban",
+            Self::Note => "note",
         }
     }
 
@@ -47,6 +50,7 @@ impl Action {
             "kick" => Self::Kick,
             "ban" => Self::Ban,
             "unban" => Self::Unban,
+            "note" => Self::Note,
             _ => return None,
         })
     }
@@ -59,6 +63,7 @@ impl Action {
             Self::Kick => "Kick",
             Self::Ban => "Ban",
             Self::Unban => "Unban",
+            Self::Note => "Note",
         }
     }
 
@@ -70,6 +75,7 @@ impl Action {
             Self::Kick => "kicked",
             Self::Ban => "banned",
             Self::Unban => "unbanned",
+            Self::Note => "given a note",
         }
     }
 
@@ -78,6 +84,7 @@ impl Action {
             Self::Warn | Self::Timeout => ui::CAUTION,
             Self::Kick | Self::Ban => ui::DANGER,
             Self::Untimeout | Self::Unban => ui::SUCCESS,
+            Self::Note => ui::NEUTRAL,
         }
     }
 
@@ -88,7 +95,7 @@ impl Action {
             Self::Timeout => Some("You were timed out in"),
             Self::Kick => Some("You were kicked from"),
             Self::Ban => Some("You were banned from"),
-            Self::Untimeout | Self::Unban => None,
+            Self::Untimeout | Self::Unban | Self::Note => None,
         }
     }
 }
@@ -137,13 +144,14 @@ pub async fn execute(http: &Http, data: &Data, req: Request<'_>) -> Result<Outco
     // DM before acting: after a kick or ban the bot no longer shares a server with them.
     let dm_sent = match req.action.dm_phrase() {
         Some(phrase) if config.dm_on_action && !req.target.bot => {
-            Some(notify(http, &req, phrase, reason_text).await)
+            let appeals = req.action == Action::Ban && config.appeals_channel.is_some();
+            Some(notify(http, &req, phrase, reason_text, appeals).await)
         }
         _ => None,
     };
 
     let result = match req.action {
-        Action::Warn => Ok(()),
+        Action::Warn | Action::Note => Ok(()),
         Action::Timeout => {
             let until = Timestamp::from_unix_timestamp(
                 util::now() + req.duration_secs.unwrap_or(0) as i64,
@@ -199,18 +207,53 @@ pub async fn execute(http: &Http, data: &Data, req: Request<'_>) -> Result<Outco
         }
     }
 
-    match (req.action, req.duration_secs) {
+    let case = record(
+        http,
+        data,
+        &config,
+        Record {
+            guild_id: req.guild_id,
+            target: req.target,
+            moderator_id: req.moderator.id,
+            action: req.action,
+            reason: req.reason.as_deref(),
+            duration_secs: req.duration_secs,
+        },
+    )
+    .await?;
+    Ok(Outcome { case, dm_sent })
+}
+
+pub struct Record<'a> {
+    pub guild_id: GuildId,
+    pub target: &'a User,
+    pub moderator_id: UserId,
+    pub action: Action,
+    pub reason: Option<&'a str>,
+    pub duration_secs: Option<u64>,
+}
+
+/// Records an action that already happened: updates temporary bans, creates
+/// the case and posts it to the mod log. Used for the bot's own actions and
+/// for ones moderators take through Discord's menus.
+pub async fn record(
+    http: &Http,
+    data: &Data,
+    config: &GuildConfig,
+    rec: Record<'_>,
+) -> Result<Case, Error> {
+    match (rec.action, rec.duration_secs) {
         (Action::Ban, Some(secs)) => {
             cases_db::add_temp_ban(
                 &data.db,
-                req.guild_id,
-                req.target.id,
+                rec.guild_id,
+                rec.target.id,
                 util::now() + secs as i64,
             )
             .await?;
         }
         (Action::Ban | Action::Unban, _) => {
-            cases_db::remove_temp_ban(&data.db, req.guild_id, req.target.id).await?;
+            cases_db::remove_temp_ban(&data.db, rec.guild_id, rec.target.id).await?;
         }
         _ => {}
     }
@@ -218,24 +261,29 @@ pub async fn execute(http: &Http, data: &Data, req: Request<'_>) -> Result<Outco
     let case = cases_db::create_case(
         &data.db,
         NewCase {
-            guild_id: req.guild_id,
-            action: req.action.key(),
-            user_id: req.target.id,
-            moderator_id: req.moderator.id,
-            reason: req.reason.as_deref(),
-            duration_secs: match req.action {
-                Action::Timeout | Action::Ban => req.duration_secs.map(|d| d as i64),
+            guild_id: rec.guild_id,
+            action: rec.action.key(),
+            user_id: rec.target.id,
+            moderator_id: rec.moderator_id,
+            reason: rec.reason,
+            duration_secs: match rec.action {
+                Action::Timeout | Action::Ban => rec.duration_secs.map(|d| d as i64),
                 _ => None,
             },
         },
     )
     .await?;
 
-    log_case(http, &config, &case, Some(req.target)).await;
-    Ok(Outcome { case, dm_sent })
+    log_case(http, config, &case, Some(rec.target)).await;
+    Ok(case)
 }
 
-async fn notify(http: &Http, req: &Request<'_>, phrase: &str, reason: &str) -> bool {
+/// The custom ID of the "Appeal" button sent with ban DMs.
+pub fn appeal_button_id(guild_id: GuildId) -> String {
+    format!("ap:appeal:{guild_id}")
+}
+
+async fn notify(http: &Http, req: &Request<'_>, phrase: &str, reason: &str, appeals: bool) -> bool {
     let mut lines = vec![format!("{phrase} **{}**.", req.guild_name)];
     if let Some(secs) = req.duration_secs {
         lines.push(format!("**Duration** {}", util::format_duration(secs)));
@@ -244,10 +292,15 @@ async fn notify(http: &Http, req: &Request<'_>, phrase: &str, reason: &str) -> b
     let embed = CreateEmbed::new()
         .colour(req.action.colour())
         .description(lines.join("\n"));
-    req.target
-        .direct_message(http, CreateMessage::new().embed(embed))
-        .await
-        .is_ok()
+    let mut message = CreateMessage::new().embed(embed);
+    if appeals {
+        message = message.components(vec![CreateActionRow::Buttons(vec![
+            CreateButton::new(appeal_button_id(req.guild_id))
+                .label("Appeal this ban")
+                .style(ButtonStyle::Secondary),
+        ])]);
+    }
+    req.target.direct_message(http, message).await.is_ok()
 }
 
 /// The standard case card, used for the mod log and `/case view`.

@@ -16,7 +16,17 @@ use crate::{ui, util};
     guild_only,
     category = "Settings",
     default_member_permissions = "MANAGE_GUILD",
-    subcommands("view", "modlog", "messagelog", "levelups", "currency", "dms"),
+    subcommands(
+        "view",
+        "modlog",
+        "messagelog",
+        "levelups",
+        "currency",
+        "dms",
+        "appeals",
+        "warnexpiry",
+        "voicepoints"
+    ),
     subcommand_required
 )]
 pub async fn config(_ctx: Context<'_>) -> Result<(), Error> {
@@ -74,6 +84,40 @@ async fn view(ctx: Context<'_>) -> Result<(), Error> {
             "**Escalations** {} · `/escalation list`",
             ui::plural(escalations.len() as i64, "rule")
         ),
+        format!(
+            "**Warnings expire** {}",
+            if config.warn_expiry_days > 0 {
+                format!("after {}", ui::plural(config.warn_expiry_days, "day"))
+            } else {
+                "Never".to_string()
+            }
+        ),
+        format!("**Ban appeals** {}", channel_or_off(config.appeals_channel)),
+        format!(
+            "**Raid protection** {} · `/raid status`",
+            crate::events::members::raid_level_name(config.raid_level)
+        ),
+        format!(
+            "**Voice points** {}",
+            if config.voice_points { "On" } else { "Off" }
+        ),
+        format!("**Welcome** {}", channel_or_off(config.welcome_channel)),
+        format!("**Goodbye** {}", channel_or_off(config.goodbye_channel)),
+        format!(
+            "**Auto-role** {}",
+            config
+                .autorole
+                .map_or("Off".to_string(), |r| format!("<@&{r}>"))
+        ),
+        format!(
+            "**Tickets** {}",
+            if config.ticket_category.is_some() {
+                "Set up · `/tickets panel`"
+            } else {
+                "Off · `/tickets setup`"
+            }
+        ),
+        format!("**Starboard** {}", channel_or_off(config.starboard_channel)),
     ];
     ui::send_private(ctx, ui::info(lines.join("\n")).title("Settings")).await
 }
@@ -196,6 +240,71 @@ async fn dms(
         "Members will get a DM explaining actions taken against them."
     } else {
         "Members won't be messaged about actions."
+    };
+    ui::send_private(ctx, ui::success(text)).await
+}
+
+/// Let banned members appeal from their ban DM
+#[poise::command(slash_command, guild_only)]
+async fn appeals(
+    ctx: Context<'_>,
+    #[description = "Where appeals go for staff to review. Leave empty to turn appeals off."]
+    #[channel_types("Text")]
+    channel: Option<GuildChannel>,
+) -> Result<(), Error> {
+    if let Some(channel) = &channel {
+        test_log_channel(ctx, channel.id, "Ban appeals").await?;
+    }
+    save_setting(
+        ctx,
+        Setting::AppealsChannel(channel.as_ref().map(|c| c.id.sql())),
+    )
+    .await?;
+    let text = match channel {
+        Some(c) => format!(
+            "Banned members will get an **Appeal** button in their ban DM. Appeals arrive in <#{}> with Accept and Deny buttons.",
+            c.id
+        ),
+        None => "Ban appeals are off.".to_string(),
+    };
+    ui::send_private(ctx, ui::success(text)).await
+}
+
+/// Make warnings stop counting after a number of days
+#[poise::command(slash_command, guild_only)]
+async fn warnexpiry(
+    ctx: Context<'_>,
+    #[description = "Days until a warning expires. Use 0 so warnings never expire."]
+    #[min = 0]
+    #[max = 3650]
+    days: i64,
+) -> Result<(), Error> {
+    save_setting(ctx, Setting::WarnExpiryDays(days)).await?;
+    let text = if days == 0 {
+        "Warnings never expire.".to_string()
+    } else {
+        format!(
+            "Warnings expire after **{}**. Expired warnings stay in history but no longer count toward escalations.",
+            ui::plural(days, "day")
+        )
+    };
+    ui::send_private(ctx, ui::success(text)).await
+}
+
+/// Choose whether time in voice channels earns points
+#[poise::command(slash_command, guild_only)]
+async fn voicepoints(
+    ctx: Context<'_>,
+    #[description = "Earn points in voice?"] enabled: bool,
+) -> Result<(), Error> {
+    save_setting(ctx, Setting::VoicePoints(enabled)).await?;
+    let text = if enabled {
+        format!(
+            "Members earn **{} points a minute** in voice, unless they're deafened or in the AFK channel.",
+            crate::levels::VOICE_POINTS_PER_MINUTE
+        )
+    } else {
+        "Voice channels no longer earn points.".to_string()
     };
     ui::send_private(ctx, ui::success(text)).await
 }

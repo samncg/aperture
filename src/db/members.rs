@@ -10,6 +10,9 @@ pub struct Member {
     pub daily_streak: i64,
     pub last_daily: Option<i64>,
     pub last_work: Option<i64>,
+    pub bank: i64,
+    pub last_interest: Option<i64>,
+    pub boost_until: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,7 +27,8 @@ pub async fn get(
     user_id: UserId,
 ) -> Result<Member, sqlx::Error> {
     Ok(sqlx::query_as(
-        "SELECT balance, points, daily_streak, last_daily, last_work
+        "SELECT balance, points, daily_streak, last_daily, last_work, bank, last_interest,
+                boost_until
          FROM members WHERE guild_id = ? AND user_id = ?",
     )
     .bind(guild_id.sql())
@@ -121,29 +125,6 @@ pub async fn transfer(
 
     tx.commit().await?;
     Ok(Some(remaining))
-}
-
-/// Applies a bet result atomically. Returns the new balance, or None if the
-/// member can't cover the bet.
-pub async fn settle_bet(
-    pool: &SqlitePool,
-    guild_id: GuildId,
-    user_id: UserId,
-    bet: i64,
-    won: bool,
-) -> Result<Option<i64>, sqlx::Error> {
-    let delta = if won { bet } else { -bet };
-    sqlx::query_scalar(
-        "UPDATE members SET balance = balance + ?
-         WHERE guild_id = ? AND user_id = ? AND balance >= ?
-         RETURNING balance",
-    )
-    .bind(delta)
-    .bind(guild_id.sql())
-    .bind(user_id.sql())
-    .bind(bet)
-    .fetch_optional(pool)
-    .await
 }
 
 /// Claims a daily reward if `last_daily` is still what the caller saw, which
@@ -245,8 +226,8 @@ pub async fn rank(
     let query = match board {
         Board::Coins => sqlx::query_scalar(
             "SELECT COUNT(*) + 1 FROM members
-             WHERE guild_id = ? AND balance > COALESCE(
-                 (SELECT balance FROM members WHERE guild_id = ? AND user_id = ?), 0)",
+             WHERE guild_id = ? AND balance + bank > COALESCE(
+                 (SELECT balance + bank FROM members WHERE guild_id = ? AND user_id = ?), 0)",
         ),
         Board::Points => sqlx::query_scalar(
             "SELECT COUNT(*) + 1 FROM members
@@ -271,8 +252,8 @@ pub async fn top(
 ) -> Result<Vec<(i64, i64)>, sqlx::Error> {
     let query = match board {
         Board::Coins => sqlx::query_as(
-            "SELECT user_id, balance FROM members
-             WHERE guild_id = ? AND balance > 0 ORDER BY balance DESC, user_id LIMIT ?",
+            "SELECT user_id, balance + bank AS worth FROM members
+             WHERE guild_id = ? AND balance + bank > 0 ORDER BY worth DESC, user_id LIMIT ?",
         ),
         Board::Points => sqlx::query_as(
             "SELECT user_id, points FROM members
@@ -280,4 +261,146 @@ pub async fn top(
         ),
     };
     query.bind(guild_id.sql()).bind(limit).fetch_all(pool).await
+}
+
+/// Takes coins from the wallet if the member can afford it. Returns the new
+/// balance, or None if they can't.
+pub async fn try_spend(
+    pool: &SqlitePool,
+    guild_id: GuildId,
+    user_id: UserId,
+    amount: i64,
+) -> Result<Option<i64>, sqlx::Error> {
+    sqlx::query_scalar(
+        "UPDATE members SET balance = balance - ?
+         WHERE guild_id = ? AND user_id = ? AND balance >= ?
+         RETURNING balance",
+    )
+    .bind(amount)
+    .bind(guild_id.sql())
+    .bind(user_id.sql())
+    .bind(amount)
+    .fetch_optional(pool)
+    .await
+}
+
+// --- Bank -----------------------------------------------------------------
+
+/// Daily interest, in basis points of the bank balance (100 = 1%).
+pub const INTEREST_BPS: i64 = 100;
+/// Most interest paid out per day.
+pub const INTEREST_DAILY_CAP: i64 = 500;
+const DAY: i64 = 86_400;
+
+/// Pays any interest owed for whole days since the last payout. Returns the amount paid.
+pub async fn accrue_interest(
+    pool: &SqlitePool,
+    guild_id: GuildId,
+    user_id: UserId,
+    now: i64,
+) -> Result<i64, sqlx::Error> {
+    let row = get(pool, guild_id, user_id).await?;
+    let Some(last) = row.last_interest else {
+        return Ok(0);
+    };
+    let days = (now - last) / DAY;
+    if days <= 0 || row.bank <= 0 {
+        if row.bank <= 0 && days > 0 {
+            // Nothing to pay on an empty bank; just move the clock forward.
+            sqlx::query("UPDATE members SET last_interest = ? WHERE guild_id = ? AND user_id = ?")
+                .bind(now)
+                .bind(guild_id.sql())
+                .bind(user_id.sql())
+                .execute(pool)
+                .await?;
+        }
+        return Ok(0);
+    }
+    let per_day = (row.bank * INTEREST_BPS / 10_000).min(INTEREST_DAILY_CAP);
+    let earned = per_day * days;
+    let paid = sqlx::query(
+        "UPDATE members SET bank = bank + ?, last_interest = last_interest + ?
+         WHERE guild_id = ? AND user_id = ? AND last_interest = ?",
+    )
+    .bind(earned)
+    .bind(days * DAY)
+    .bind(guild_id.sql())
+    .bind(user_id.sql())
+    .bind(last)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        > 0;
+    Ok(if paid { earned } else { 0 })
+}
+
+/// Moves coins from the wallet into the bank. Returns (wallet, bank), or None
+/// if the wallet doesn't have enough.
+pub async fn deposit(
+    pool: &SqlitePool,
+    guild_id: GuildId,
+    user_id: UserId,
+    amount: i64,
+    now: i64,
+) -> Result<Option<(i64, i64)>, sqlx::Error> {
+    sqlx::query_as(
+        "UPDATE members SET balance = balance - ?, bank = bank + ?,
+                last_interest = COALESCE(last_interest, ?)
+         WHERE guild_id = ? AND user_id = ? AND balance >= ?
+         RETURNING balance, bank",
+    )
+    .bind(amount)
+    .bind(amount)
+    .bind(now)
+    .bind(guild_id.sql())
+    .bind(user_id.sql())
+    .bind(amount)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Moves coins from the bank to the wallet. Returns (wallet, bank), or None
+/// if the bank doesn't have enough.
+pub async fn withdraw(
+    pool: &SqlitePool,
+    guild_id: GuildId,
+    user_id: UserId,
+    amount: i64,
+) -> Result<Option<(i64, i64)>, sqlx::Error> {
+    sqlx::query_as(
+        "UPDATE members SET balance = balance + ?, bank = bank - ?
+         WHERE guild_id = ? AND user_id = ? AND bank >= ?
+         RETURNING balance, bank",
+    )
+    .bind(amount)
+    .bind(amount)
+    .bind(guild_id.sql())
+    .bind(user_id.sql())
+    .bind(amount)
+    .fetch_optional(pool)
+    .await
+}
+
+// --- Boosts ---------------------------------------------------------------
+
+/// Extends the member's double-points boost by `secs`. Returns when it now ends.
+pub async fn extend_boost(
+    pool: &SqlitePool,
+    guild_id: GuildId,
+    user_id: UserId,
+    secs: i64,
+    now: i64,
+) -> Result<i64, sqlx::Error> {
+    ensure(pool, guild_id, user_id).await?;
+    sqlx::query_scalar(
+        "UPDATE members SET boost_until = MAX(COALESCE(boost_until, 0), ?) + ?
+         WHERE guild_id = ? AND user_id = ?
+         RETURNING boost_until",
+    )
+    .bind(now)
+    .bind(secs)
+    .bind(guild_id.sql())
+    .bind(user_id.sql())
+    .fetch_one(pool)
+    .await
 }

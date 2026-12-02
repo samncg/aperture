@@ -1,0 +1,431 @@
+//! Runs every query against a real SQLite database, so SQL typos and schema
+//! mismatches fail here instead of in Discord.
+
+use poise::serenity_prelude::{ChannelId, GuildId, MessageId, RoleId, UserId};
+use sqlx::SqlitePool;
+
+use super::config::Setting;
+use super::*;
+
+async fn test_pool() -> SqlitePool {
+    // A named in-memory database shared by the pool's connections; nothing touches disk.
+    let name = format!("aperture-test-{}", fastrand::u64(..));
+    connect(&format!("sqlite:file:{name}?mode=memory&cache=shared"))
+        .await
+        .expect("test database")
+}
+
+const G: GuildId = GuildId::new(1);
+const A: UserId = UserId::new(10);
+const B: UserId = UserId::new(11);
+
+#[tokio::test]
+async fn config_round_trip() {
+    let pool = test_pool().await;
+    let defaults = config::load(&pool, G).await.unwrap();
+    assert_eq!(defaults.currency_name, "coins");
+    assert_eq!(defaults.starboard_emoji, "⭐");
+
+    config::set(&pool, G, Setting::Currency("gems".into()))
+        .await
+        .unwrap();
+    config::set(&pool, G, Setting::RaidLevel(2)).await.unwrap();
+    config::set(&pool, G, Setting::WelcomeMessage(Some("hi {user}".into())))
+        .await
+        .unwrap();
+    config::set(&pool, G, Setting::VoicePoints(false))
+        .await
+        .unwrap();
+    assert!(config::add_blocked_word(&pool, G, "darn").await.unwrap());
+    assert!(!config::add_blocked_word(&pool, G, "darn").await.unwrap());
+
+    let loaded = config::load(&pool, G).await.unwrap();
+    assert_eq!(loaded.currency_name, "gems");
+    assert_eq!(loaded.raid_level, 2);
+    assert_eq!(loaded.welcome_message.as_deref(), Some("hi {user}"));
+    assert!(!loaded.voice_points);
+    assert_eq!(loaded.blocked_words, vec!["darn".to_string()]);
+    assert!(config::remove_blocked_word(&pool, G, "darn").await.unwrap());
+}
+
+#[tokio::test]
+async fn cases_and_warnings() {
+    let pool = test_pool().await;
+    let new = |action| moderation::NewCase {
+        guild_id: G,
+        action,
+        user_id: A,
+        moderator_id: B,
+        reason: Some("test"),
+        duration_secs: None,
+    };
+    let first = moderation::create_case(&pool, new("warn")).await.unwrap();
+    let second = moderation::create_case(&pool, new("warn")).await.unwrap();
+    moderation::create_case(&pool, new("note")).await.unwrap();
+    assert_eq!((first.case_id, second.case_id), (1, 2));
+
+    assert_eq!(
+        moderation::count_active_warnings(&pool, G, A, 0)
+            .await
+            .unwrap(),
+        2
+    );
+    let future = crate::util::now() + 10;
+    assert_eq!(
+        moderation::count_active_warnings(&pool, G, A, future)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        moderation::active_warnings(&pool, G, A, 0)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        moderation::cases_for_user(&pool, G, A).await.unwrap().len(),
+        3
+    );
+    assert!(moderation::update_reason(&pool, G, 1, "new").await.unwrap());
+    assert_eq!(
+        moderation::get_case(&pool, G, 1)
+            .await
+            .unwrap()
+            .unwrap()
+            .reason
+            .as_deref(),
+        Some("new")
+    );
+    assert_eq!(moderation::clear_warnings(&pool, G, A).await.unwrap(), 2);
+    assert!(moderation::delete_case(&pool, G, 3).await.unwrap());
+
+    moderation::add_temp_ban(&pool, G, A, 0).await.unwrap();
+    assert_eq!(
+        moderation::expired_temp_bans(&pool, 5).await.unwrap().len(),
+        1
+    );
+    moderation::remove_temp_ban(&pool, G, A).await.unwrap();
+
+    let rule = moderation::Escalation {
+        warnings: 3,
+        action: "timeout".into(),
+        duration_secs: Some(60),
+    };
+    moderation::set_escalation(&pool, G, &rule).await.unwrap();
+    assert!(
+        moderation::escalation_for(&pool, G, 3)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(moderation::escalations(&pool, G).await.unwrap().len(), 1);
+    assert!(moderation::remove_escalation(&pool, G, 3).await.unwrap());
+
+    moderation::create_case(&pool, new("ban")).await.unwrap();
+    assert_eq!(
+        moderation::latest_ban_reason(&pool, G, A)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("test")
+    );
+    moderation::set_appeal_status(&pool, G, A, "pending")
+        .await
+        .unwrap();
+    assert_eq!(
+        moderation::appeal_status(&pool, G, A)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("pending")
+    );
+}
+
+#[tokio::test]
+async fn economy_and_bank() {
+    let pool = test_pool().await;
+    assert_eq!(members::add_balance(&pool, G, A, 500).await.unwrap(), 500);
+    assert_eq!(
+        members::transfer(&pool, G, A, B, 200).await.unwrap(),
+        Some(300)
+    );
+    assert_eq!(members::transfer(&pool, G, A, B, 9999).await.unwrap(), None);
+    assert_eq!(
+        members::try_spend(&pool, G, A, 100).await.unwrap(),
+        Some(200)
+    );
+    assert_eq!(members::try_spend(&pool, G, A, 1000).await.unwrap(), None);
+
+    let now = 1_000_000;
+    assert_eq!(
+        members::deposit(&pool, G, A, 200, now).await.unwrap(),
+        Some((0, 200))
+    );
+    assert_eq!(members::deposit(&pool, G, A, 1, now).await.unwrap(), None);
+    // Two days later: 1% of 200 = 2 per day.
+    assert_eq!(
+        members::accrue_interest(&pool, G, A, now + 2 * 86_400)
+            .await
+            .unwrap(),
+        4
+    );
+    assert_eq!(
+        members::accrue_interest(&pool, G, A, now + 2 * 86_400)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        members::withdraw(&pool, G, A, 104).await.unwrap(),
+        Some((104, 100))
+    );
+    assert_eq!(members::withdraw(&pool, G, A, 101).await.unwrap(), None);
+
+    assert!(
+        members::claim_daily(&pool, G, A, 100, 1, now, None)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        members::claim_daily(&pool, G, A, 100, 1, now, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        members::claim_work(&pool, G, A, 50, now, None)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    assert_eq!(members::add_points(&pool, G, A, 150).await.unwrap(), 150);
+    members::set_points(&pool, G, B, 50).await.unwrap();
+    members::set_balance(&pool, G, B, 1).await.unwrap();
+    assert!(members::extend_boost(&pool, G, A, 60, now).await.unwrap() >= now + 60);
+
+    let row = members::get(&pool, G, A).await.unwrap();
+    assert_eq!(row.bank, 100);
+    assert_eq!(
+        members::rank(&pool, G, A, members::Board::Points)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        members::rank(&pool, G, B, members::Board::Coins)
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        members::top(&pool, G, members::Board::Coins, 10)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn shop_purchases_and_items() {
+    let pool = test_pool().await;
+    let item = shop::NewItem {
+        name: "Lootbox",
+        description: None,
+        price: 100,
+        role_id: None,
+        stock: Some(1),
+        effect: Some("lootbox"),
+        effect_value: Some(500),
+    };
+    assert!(shop::add(&pool, G, item).await.unwrap());
+    let found = shop::find(&pool, G, "lootbox").await.unwrap().unwrap();
+    assert_eq!(found.effect.as_deref(), Some("lootbox"));
+    assert_eq!(shop::list(&pool, G).await.unwrap().len(), 1);
+    assert_eq!(shop::search(&pool, G, "loot").await.unwrap().len(), 1);
+
+    assert!(matches!(
+        shop::purchase(&pool, G, A, &found).await.unwrap(),
+        shop::Purchase::NotEnough
+    ));
+    members::add_balance(&pool, G, A, 300).await.unwrap();
+    assert!(matches!(
+        shop::purchase(&pool, G, A, &found).await.unwrap(),
+        shop::Purchase::Bought { balance: 200 }
+    ));
+    assert!(matches!(
+        shop::purchase(&pool, G, A, &found).await.unwrap(),
+        shop::Purchase::SoldOut
+    ));
+    assert_eq!(shop::inventory(&pool, G, A).await.unwrap().len(), 1);
+    assert_eq!(
+        shop::search_inventory(&pool, G, A, "box")
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(shop::consume(&pool, G, A, found.item_id).await.unwrap());
+    assert!(!shop::consume(&pool, G, A, found.item_id).await.unwrap());
+    shop::refund(&pool, G, A, &found).await.unwrap();
+    shop::remove(&pool, G, found.item_id).await.unwrap();
+}
+
+#[tokio::test]
+async fn levels_and_community() {
+    let pool = test_pool().await;
+    let role = RoleId::new(5);
+    levels::set_level_role(&pool, G, 3, role).await.unwrap();
+    assert_eq!(levels::roles_up_to(&pool, G, 5).await.unwrap(), vec![5]);
+    assert_eq!(levels::level_roles(&pool, G).await.unwrap().len(), 1);
+    assert!(levels::remove_level_role(&pool, G, 3).await.unwrap());
+
+    let channel = ChannelId::new(20);
+    assert_eq!(community::next_ticket_number(&pool, G).await.unwrap(), 1);
+    community::create_ticket(&pool, G, channel, 1, A)
+        .await
+        .unwrap();
+    assert!(
+        community::open_ticket_for(&pool, G, A)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        community::ticket_in(&pool, channel)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    community::close_ticket(&pool, channel).await.unwrap();
+    assert!(
+        community::ticket_in(&pool, channel)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let panel = community::create_panel(&pool, G, channel, "Colours", None, true)
+        .await
+        .unwrap();
+    community::set_panel_message(&pool, panel, MessageId::new(30))
+        .await
+        .unwrap();
+    community::add_panel_role(&pool, panel, role, "Red", Some("🔴"))
+        .await
+        .unwrap();
+    community::add_panel_role(&pool, panel, RoleId::new(6), "Blue", None)
+        .await
+        .unwrap();
+    assert_eq!(community::panel_roles(&pool, panel).await.unwrap().len(), 2);
+    assert!(
+        community::get_panel(&pool, G, panel)
+            .await
+            .unwrap()
+            .unwrap()
+            .exclusive
+    );
+    assert_eq!(community::list_panels(&pool, G).await.unwrap().len(), 1);
+    assert!(
+        community::remove_panel_role(&pool, panel, role)
+            .await
+            .unwrap()
+    );
+    community::delete_panel(&pool, panel).await.unwrap();
+
+    let giveaway = community::create_giveaway(
+        &pool,
+        community::NewGiveaway {
+            guild_id: G,
+            channel_id: channel,
+            host_id: A,
+            prize: "Nitro",
+            description: None,
+            winners: 1,
+            ends_at: 0,
+        },
+    )
+    .await
+    .unwrap();
+    community::set_giveaway_message(&pool, giveaway, MessageId::new(31))
+        .await
+        .unwrap();
+    assert!(community::toggle_entry(&pool, giveaway, B).await.unwrap());
+    assert!(!community::toggle_entry(&pool, giveaway, B).await.unwrap());
+    community::toggle_entry(&pool, giveaway, A).await.unwrap();
+    assert_eq!(community::entries(&pool, giveaway).await.unwrap(), vec![10]);
+    assert_eq!(community::due_giveaways(&pool, 5).await.unwrap().len(), 1);
+    community::end_giveaway_now(&pool, giveaway).await.unwrap();
+    community::finish_giveaway(&pool, giveaway).await.unwrap();
+    assert!(
+        community::get_giveaway(&pool, giveaway)
+            .await
+            .unwrap()
+            .unwrap()
+            .ended
+    );
+    assert_eq!(community::guild_giveaways(&pool, G).await.unwrap().len(), 1);
+
+    let source = MessageId::new(40);
+    community::set_starred(&pool, G, source, MessageId::new(41))
+        .await
+        .unwrap();
+    assert_eq!(
+        community::starred(&pool, G, source).await.unwrap(),
+        Some(41)
+    );
+    community::unstar(&pool, G, source).await.unwrap();
+}
+
+#[tokio::test]
+async fn utility_features() {
+    let pool = test_pool().await;
+    let channel = ChannelId::new(20);
+    let id = utility::add_reminder(&pool, A, channel, "stretch", false, 0)
+        .await
+        .unwrap();
+    utility::add_reminder(&pool, A, channel, "later", true, i64::MAX)
+        .await
+        .unwrap();
+    assert_eq!(utility::user_reminders(&pool, A).await.unwrap().len(), 2);
+    let due = utility::take_due_reminders(&pool, 5).await.unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].reminder_id, id);
+    assert!(!utility::cancel_reminder(&pool, A, id).await.unwrap());
+
+    let template = utility::Template {
+        name: "Rules".into(),
+        body: "Be nice".into(),
+        ..Default::default()
+    };
+    utility::save_template(&pool, G, &template).await.unwrap();
+    assert!(
+        utility::get_template(&pool, G, "rules")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(utility::list_templates(&pool, G).await.unwrap().len(), 1);
+    assert!(utility::delete_template(&pool, G, "RULES").await.unwrap());
+
+    let countdown = utility::create_countdown(&pool, G, channel, "Launch", Some("Go!"), 0)
+        .await
+        .unwrap();
+    utility::set_countdown_message(&pool, countdown, MessageId::new(50))
+        .await
+        .unwrap();
+    assert_eq!(
+        utility::take_due_countdowns(&pool, 5).await.unwrap().len(),
+        1
+    );
+    assert!(
+        utility::take_due_countdowns(&pool, 5)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

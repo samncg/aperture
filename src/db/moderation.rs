@@ -98,18 +98,22 @@ pub async fn cases_for_user(
     .await
 }
 
+/// Uncleared warnings created after `since` (see `GuildConfig::warning_cutoff`).
 pub async fn active_warnings(
     pool: &SqlitePool,
     guild_id: GuildId,
     user_id: UserId,
+    since: i64,
 ) -> Result<Vec<Case>, sqlx::Error> {
     sqlx::query_as(
         "SELECT case_id, action, user_id, moderator_id, reason, duration_secs, active, created_at
          FROM cases WHERE guild_id = ? AND user_id = ? AND action = 'warn' AND active = 1
+           AND created_at > ?
          ORDER BY case_id DESC",
     )
     .bind(guild_id.sql())
     .bind(user_id.sql())
+    .bind(since)
     .fetch_all(pool)
     .await
 }
@@ -118,13 +122,16 @@ pub async fn count_active_warnings(
     pool: &SqlitePool,
     guild_id: GuildId,
     user_id: UserId,
+    since: i64,
 ) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT COUNT(*) FROM cases
-         WHERE guild_id = ? AND user_id = ? AND action = 'warn' AND active = 1",
+         WHERE guild_id = ? AND user_id = ? AND action = 'warn' AND active = 1
+           AND created_at > ?",
     )
     .bind(guild_id.sql())
     .bind(user_id.sql())
+    .bind(since)
     .fetch_one(pool)
     .await
 }
@@ -285,4 +292,54 @@ pub async fn escalation_for(
     .bind(warnings)
     .fetch_optional(pool)
     .await
+}
+
+// --- Appeals --------------------------------------------------------------
+
+/// The reason on the member's most recent ban case.
+pub async fn latest_ban_reason(
+    pool: &SqlitePool,
+    guild_id: GuildId,
+    user_id: UserId,
+) -> Result<Option<String>, sqlx::Error> {
+    let reason: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT reason FROM cases WHERE guild_id = ? AND user_id = ? AND action = 'ban'
+         ORDER BY case_id DESC LIMIT 1",
+    )
+    .bind(guild_id.sql())
+    .bind(user_id.sql())
+    .fetch_optional(pool)
+    .await?;
+    Ok(reason.flatten())
+}
+
+pub async fn appeal_status(
+    pool: &SqlitePool,
+    guild_id: GuildId,
+    user_id: UserId,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT status FROM appeals WHERE guild_id = ? AND user_id = ?")
+        .bind(guild_id.sql())
+        .bind(user_id.sql())
+        .fetch_optional(pool)
+        .await
+}
+
+pub async fn set_appeal_status(
+    pool: &SqlitePool,
+    guild_id: GuildId,
+    user_id: UserId,
+    status: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO appeals (guild_id, user_id, status, created_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT (guild_id, user_id) DO UPDATE SET status = excluded.status",
+    )
+    .bind(guild_id.sql())
+    .bind(user_id.sql())
+    .bind(status)
+    .bind(util::now())
+    .execute(pool)
+    .await?;
+    Ok(())
 }

@@ -7,11 +7,11 @@
 
 <h1 align="center">Aperture</h1>
 
-Aperture is a Discord bot for moderation, an economy and activity points, written in Rust with
+Aperture is an all-in-one Discord bot: moderation, raid protection, tickets, an economy with games, activity levels and community tools. It's written in Rust with
 [Serenity](https://github.com/serenity-rs/serenity) and [Poise](https://github.com/serenity-rs/poise).
 Data is stored in SQLite, so there's no database server to run.
 
-Every reply uses the same plain style. Information embeds have a neutral stripe that blends into Discord's dark theme. Colour appears only when it means something: green for success, amber for caution, red for errors and removals. The bot never pings anyone in its replies.
+Every reply uses the same plain style. Information embeds have a neutral stripe that blends into Discord's dark theme. Colour appears only when it means something: green for success, amber for caution, red for errors and removals. The bot only pings people when that's the point, such as reminders, giveaway winners and ticket openers.
 
 ## Features
 
@@ -19,15 +19,27 @@ Every reply uses the same plain style. Information embeds have a neutral stripe 
 - `/warn`, `/timeout`, `/untimeout`, `/kick`, `/ban` (permanent or temporary), `/unban`
 - `/purge` deletes up to 100 recent messages, optionally from one member only.
 - `/slowmode`, `/lock` and `/unlock` control channels.
+- Right-click actions: **Warn author** and **Delete and warn** on messages.
 - Every action gets a numbered **case**, is posted to the mod log, and can DM the member.
+- Bans, kicks and timeouts done through Discord's own menus are recorded as cases too.
 - Role hierarchy is checked first, so moderators can't act on people above them.
 - **Escalations** punish members automatically when warnings pile up. For example, 3 warnings → 1 hour timeout and 5 → ban.
+- **Warnings can expire** after a set number of days (`/config warnexpiry`).
 - Temporary bans lift themselves when they expire.
 
 **Cases**
 - `/history` shows a member's full record, with pages.
+- `/note` adds private moderator notes to that record.
 - `/warnings` and `/clearwarnings` list and clear active warnings.
 - `/case view`, `/case reason` and `/case delete` manage single cases.
+- Right-click a member for **Moderation history** or **Add note**.
+
+**Protection**
+- **Raid protection** (`/raid level`) spots join spikes and responds at the level you choose:
+  - **Alert:** staff are notified.
+  - **Guard:** also kicks accounts younger than 7 days during a raid.
+  - **Lockdown:** also kicks everyone who joins during a raid, and accounts younger than a day at any time.
+- **Ban appeals** (`/config appeals`): banned members get an **Appeal** button in their ban DM. Their answer reaches staff with Accept and Deny buttons, and the decision is sent back by DM.
 
 **Automod** (members with Manage Messages are exempt)
 - Invite filter, link filter and a mass-mention limit
@@ -35,29 +47,51 @@ Every reply uses the same plain style. Information embeds have a neutral stripe 
 - A blocked word list. Single words only match whole words, so a short blocked word doesn't catch longer words that contain it.
 
 **Logs**
-- Mod log: cases and automod removals
+- Mod log: cases, automod removals and raid alerts
 - Message log: deleted and edited messages (with before/after) and bulk deletions
 
 **Economy**
-- `/balance`, `/pay` and `/leaderboard`
+- `/balance` shows your wallet and bank. `/pay` and `/leaderboard` rank by wallet plus bank.
+- `/deposit` and `/withdraw` accept a number, `half` or `all`. The bank earns 1% a day, up to 500 coins a day.
 - `/daily` grows with a streak, from 100 up to 300 a day. `/work` pays out once an hour.
-- `/coinflip` lets members bet coins.
 - `/eco give|take|set` lets admins adjust balances.
 - The currency name can be changed per server.
 
+**Games**
+- `/coinflip` and `/dice` double your bet if you win.
+- `/slots` pays 1.5× for a pair, 8× for three of a kind and 20× for three 7s.
+- `/blackjack` is played with buttons: Hit, Stand and Double. Blackjack pays 3:2.
+
 **Shop**
-- `/shop`, `/buy` (with autocomplete) and `/inventory`
-- Items can grant a role and can have limited stock. If the role can't be given, the purchase is refunded.
+- `/shop`, `/buy` (with autocomplete), `/inventory` and `/use`
+- Items can give a role, or be usable:
+  - **Points boosts** double your activity points for a while.
+  - **Lootboxes** hold a random number of coins.
+- Items can have limited stock. If a role can't be given, the purchase is refunded.
 
 **Points and levels**
-- Members earn 15–25 points per message, at most once a minute.
+- Members earn 15–25 points per message (at most once a minute) and 5 points per minute in voice. Voice doesn't count while deafened or in the AFK channel.
 - Each level costs 100 more points than the last. Levelling up pays 50 coins × the new level.
 - `/rank` shows a progress bar, and `/leaderboard points` ranks the server.
-- `/levelroles` sets roles awarded at chosen levels. Members who were already past a level get its role the next time they level up.
+- `/levelroles` sets roles awarded at chosen levels.
+
+**Community**
+- `/welcome` and `/goodbye` post messages with placeholders, and `/autorole` gives new members a role.
+- `/rolepanel` lets members pick their own roles with buttons. Panels can be exclusive, so a member holds only one role from the panel at a time.
+- `/tickets` posts an "Open a ticket" button that creates a private channel with staff. When the ticket is closed, the transcript goes to the log channel and to the member.
+- `/giveaway start|end|reroll|list` runs giveaways with an Enter button, and winners are drawn automatically.
+- `/starboard` reposts messages that collect enough ⭐ reactions (or any emoji you choose).
+
+**Utility**
+- `/remind` sends a reminder in the channel or by DM. `/reminders` lists or cancels them.
+- `/announce` opens a form for an embed (title, text, colour, image and footer) and can ping a role.
+- `/message create|edit|send|preview|list|delete` saves reusable messages as embeds or plain text.
+- `/countdown` posts a live countdown to a duration or a UTC date, with an optional message when it ends.
+- Messages support Markdown and placeholders: `{user}` `{username}` `{server}` `{membercount}` `{date}` `{time}`. In slash command options, type `\n` for a new line.
 
 **General**
 - `/help` lets you browse commands by category.
-- `/userinfo`, `/serverinfo`, `/avatar` and `/ping`
+- `/userinfo`, `/serverinfo`, `/avatar` and `/ping`, plus the **User info** right-click action
 
 ## Setup
 
@@ -65,12 +99,12 @@ Every reply uses the same plain style. Information embeds have a neutral stripe 
 
 1. In the [Developer Portal](https://discord.com/developers/applications), click **New Application**.
 2. On the **Bot** page, click **Reset Token** and copy the token.
-3. On the same page, turn on **Message Content Intent**. Automod and message logs need it, and the bot won't connect without it.
+3. On the same page, under **Privileged Gateway Intents**, turn on **Server Members Intent** and **Message Content Intent**. The bot won't connect without them.
 4. Open **OAuth2 → URL Generator**:
    - Scopes: `bot`, `applications.commands`
-   - Bot permissions: View Channels, Send Messages, Embed Links, Read Message History, Manage Messages,
-     Manage Channels, Manage Roles, Kick Members, Ban Members, Moderate Members.
-     This is the permission integer `1099780156438`.
+   - Bot permissions: View Channels, Send Messages, Embed Links, Attach Files, Read Message History,
+     Mention Everyone, Manage Messages, Manage Channels, Manage Roles, Kick Members, Ban Members,
+     Moderate Members, View Audit Log. This is the permission integer `1099780320406`.
 5. Open the generated link to invite the bot.
 6. In **Server Settings → Roles**, drag the bot's role above the roles it should moderate or hand out.
 
@@ -89,20 +123,29 @@ Global registration (no `GUILD_ID`) can take a while to appear.
 cargo run
 ```
 
-The database (`bot.db`) is created on first run. Stop the bot with Ctrl+C.
+The database (`bot.db`) is created on first run, and new tables are added automatically on later versions. Stop the bot with Ctrl+C.
 
 ### 4. Set up your server
 
-Run these in Discord (they need Manage Server):
+Run these in Discord (they need Manage Server). Pick the ones you want:
 
 ```
 /config modlog channel:#mod-log
 /config messagelog channel:#message-log
+/config appeals channel:#appeals
+/config warnexpiry days:30
+/raid level level:Guard
 /automod invites enabled:True
 /automod spam enabled:True
 /escalation set warnings:3 action:Timeout duration:1h
-/escalation set warnings:5 action:Ban
+/welcome set channel:#welcome
+/autorole role:@Member
+/tickets setup category:Support staff_role:@Staff log_channel:#ticket-logs
+/tickets panel channel:#support
+/rolepanel create channel:#roles title:Pick your colours exclusive:True
+/starboard set channel:#highlights threshold:5
 /manageshop add name:VIP price:5000 role:@VIP
+/manageshop add name:XP Boost price:1500 effect:Points boost effect_value:60
 /levelroles add level:5 role:@Regular
 ```
 
@@ -110,8 +153,8 @@ Run these in Discord (they need Manage Server):
 
 ## Who can use what
 
-Moderation, case, automod and settings commands use Discord's own permission system. Members without the needed permission (Moderate Members, Ban Members, Manage Server and so on) don't see those commands at all.
-Server admins can change who sees them in **Server Settings → Integrations → your bot**.
+Staff commands use Discord's own permission system. Members without the needed permission (Moderate Members, Ban Members, Manage Server and so on) don't see those commands at all.
+Server admins can change who sees them in **Server Settings → Integrations → Aperture**.
 
 ## Project layout
 
@@ -119,17 +162,20 @@ Server admins can change who sees them in **Server Settings → Integrations →
 migrations/            SQLite schema (applied automatically at startup)
 src/
   main.rs              startup, framework, intents, command registration
-  data.rs              shared state: database pool, settings cache, rate trackers
+  data.rs              shared state: database pool, settings cache, raid and voice trackers
   ui.rs                the theme: colours, embed helpers, number and time formatting
+  template.rs          placeholders, colours and custom message rendering
+  modal.rs             pop-up forms
   moderation.rs        the action engine: perform, record case, DM, log, escalate
   levels.rs            points, level curve, level-up rewards
   paginate.rs          button-driven pages for long lists
-  tasks.rs             background job that lifts expired temporary bans
+  tasks.rs             scheduler: temp bans, reminders, giveaways, countdowns, voice
   error.rs             friendly error replies
-  util.rs              duration parsing, Discord error codes
-  db/                  queries, one file per area
-  events/              automod and message logging
-  commands/            slash commands, one file per category
+  util.rs              duration and date parsing, Discord error codes
+  db/                  queries, one file per area (with tests)
+  events/              automod, logs, audit log, joins and raids, voice, starboard
+  components/          persistent buttons: appeals, tickets, role panels, giveaways
+  commands/            slash and right-click commands, one file per area
 ```
 
 To add a command, write it in the right `commands/` file with a `category`, then list it in
@@ -140,7 +186,7 @@ To add a command, write it in the right `commands/` file with a `category`, then
 | Command | What it does |
 | --- | --- |
 | `cargo run` | Build and start the bot |
-| `cargo test` | Run the unit tests |
+| `cargo test` | Run the tests, including every database query against an in-memory SQLite |
 | `cargo clippy` | Lint |
 | `cargo fmt` | Format |
 | `cargo build --release` | Optimized build in `target/release/` |

@@ -15,9 +15,27 @@ pub struct GuildConfig {
     pub automod_links: bool,
     pub automod_spam: bool,
     pub automod_max_mentions: i64,
+    pub welcome_channel: Option<i64>,
+    pub welcome_message: Option<String>,
+    pub goodbye_channel: Option<i64>,
+    pub goodbye_message: Option<String>,
+    pub autorole: Option<i64>,
+    pub warn_expiry_days: i64,
+    pub raid_level: i64,
+    pub appeals_channel: Option<i64>,
+    pub ticket_category: Option<i64>,
+    pub ticket_staff_role: Option<i64>,
+    pub ticket_log_channel: Option<i64>,
+    pub starboard_channel: Option<i64>,
+    pub starboard_threshold: i64,
+    pub starboard_emoji: String,
+    pub voice_points: bool,
     #[sqlx(skip)]
     pub blocked_words: Vec<String>,
 }
+
+pub const DEFAULT_WELCOME: &str = "Welcome to **{server}**, {user}. You're member #{membercount}.";
+pub const DEFAULT_GOODBYE: &str = "**{username}** left the server.";
 
 impl Default for GuildConfig {
     fn default() -> Self {
@@ -32,6 +50,21 @@ impl Default for GuildConfig {
             automod_links: false,
             automod_spam: false,
             automod_max_mentions: 0,
+            welcome_channel: None,
+            welcome_message: None,
+            goodbye_channel: None,
+            goodbye_message: None,
+            autorole: None,
+            warn_expiry_days: 0,
+            raid_level: 0,
+            appeals_channel: None,
+            ticket_category: None,
+            ticket_staff_role: None,
+            ticket_log_channel: None,
+            starboard_channel: None,
+            starboard_threshold: 3,
+            starboard_emoji: "⭐".to_string(),
+            voice_points: true,
             blocked_words: Vec::new(),
         }
     }
@@ -45,13 +78,25 @@ impl GuildConfig {
             || self.automod_max_mentions > 0
             || !self.blocked_words.is_empty()
     }
+
+    /// Warnings created before this Unix time no longer count. 0 when warnings never expire.
+    pub fn warning_cutoff(&self, now: i64) -> i64 {
+        if self.warn_expiry_days > 0 {
+            now - self.warn_expiry_days * 86_400
+        } else {
+            0
+        }
+    }
 }
 
 pub async fn load(pool: &SqlitePool, guild_id: GuildId) -> Result<GuildConfig, sqlx::Error> {
     let mut config = sqlx::query_as::<_, GuildConfig>(
         "SELECT mod_log_channel, message_log_channel, levelup_channel, levelup_messages,
                 currency_name, dm_on_action, automod_invites, automod_links, automod_spam,
-                automod_max_mentions
+                automod_max_mentions, welcome_channel, welcome_message, goodbye_channel,
+                goodbye_message, autorole, warn_expiry_days, raid_level, appeals_channel,
+                ticket_category, ticket_staff_role, ticket_log_channel, starboard_channel,
+                starboard_threshold, starboard_emoji, voice_points
          FROM guild_config WHERE guild_id = ?",
     )
     .bind(guild_id.sql())
@@ -68,66 +113,64 @@ pub async fn load(pool: &SqlitePool, guild_id: GuildId) -> Result<GuildConfig, s
     Ok(config)
 }
 
-/// One server setting and its new value.
-pub enum Setting {
-    ModLog(Option<i64>),
-    MessageLog(Option<i64>),
-    LevelupChannel(Option<i64>),
-    LevelupMessages(bool),
-    Currency(String),
-    DmOnAction(bool),
-    AutomodInvites(bool),
-    AutomodLinks(bool),
-    AutomodSpam(bool),
-    AutomodMaxMentions(i64),
-}
+/// Declares each setting with its column, and generates the update query for it.
+macro_rules! settings {
+    ($($variant:ident($ty:ty) => $column:literal),* $(,)?) => {
+        /// One server setting and its new value.
+        pub enum Setting {
+            $($variant($ty)),*
+        }
 
-pub async fn set(
-    pool: &SqlitePool,
-    guild_id: GuildId,
-    setting: Setting,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("INSERT INTO guild_config (guild_id) VALUES (?) ON CONFLICT (guild_id) DO NOTHING")
-        .bind(guild_id.sql())
-        .execute(pool)
-        .await?;
+        pub async fn set(
+            pool: &SqlitePool,
+            guild_id: GuildId,
+            setting: Setting,
+        ) -> Result<(), sqlx::Error> {
+            sqlx::query(
+                "INSERT INTO guild_config (guild_id) VALUES (?) ON CONFLICT (guild_id) DO NOTHING",
+            )
+            .bind(guild_id.sql())
+            .execute(pool)
+            .await?;
 
-    let query = match setting {
-        Setting::ModLog(v) => {
-            sqlx::query("UPDATE guild_config SET mod_log_channel = ? WHERE guild_id = ?").bind(v)
-        }
-        Setting::MessageLog(v) => {
-            sqlx::query("UPDATE guild_config SET message_log_channel = ? WHERE guild_id = ?")
-                .bind(v)
-        }
-        Setting::LevelupChannel(v) => {
-            sqlx::query("UPDATE guild_config SET levelup_channel = ? WHERE guild_id = ?").bind(v)
-        }
-        Setting::LevelupMessages(v) => {
-            sqlx::query("UPDATE guild_config SET levelup_messages = ? WHERE guild_id = ?").bind(v)
-        }
-        Setting::Currency(v) => {
-            sqlx::query("UPDATE guild_config SET currency_name = ? WHERE guild_id = ?").bind(v)
-        }
-        Setting::DmOnAction(v) => {
-            sqlx::query("UPDATE guild_config SET dm_on_action = ? WHERE guild_id = ?").bind(v)
-        }
-        Setting::AutomodInvites(v) => {
-            sqlx::query("UPDATE guild_config SET automod_invites = ? WHERE guild_id = ?").bind(v)
-        }
-        Setting::AutomodLinks(v) => {
-            sqlx::query("UPDATE guild_config SET automod_links = ? WHERE guild_id = ?").bind(v)
-        }
-        Setting::AutomodSpam(v) => {
-            sqlx::query("UPDATE guild_config SET automod_spam = ? WHERE guild_id = ?").bind(v)
-        }
-        Setting::AutomodMaxMentions(v) => {
-            sqlx::query("UPDATE guild_config SET automod_max_mentions = ? WHERE guild_id = ?")
-                .bind(v)
+            let query = match setting {
+                $(Setting::$variant(value) => sqlx::query(concat!(
+                    "UPDATE guild_config SET ", $column, " = ? WHERE guild_id = ?"
+                ))
+                .bind(value),)*
+            };
+            query.bind(guild_id.sql()).execute(pool).await?;
+            Ok(())
         }
     };
-    query.bind(guild_id.sql()).execute(pool).await?;
-    Ok(())
+}
+
+settings! {
+    ModLog(Option<i64>) => "mod_log_channel",
+    MessageLog(Option<i64>) => "message_log_channel",
+    LevelupChannel(Option<i64>) => "levelup_channel",
+    LevelupMessages(bool) => "levelup_messages",
+    Currency(String) => "currency_name",
+    DmOnAction(bool) => "dm_on_action",
+    AutomodInvites(bool) => "automod_invites",
+    AutomodLinks(bool) => "automod_links",
+    AutomodSpam(bool) => "automod_spam",
+    AutomodMaxMentions(i64) => "automod_max_mentions",
+    WelcomeChannel(Option<i64>) => "welcome_channel",
+    WelcomeMessage(Option<String>) => "welcome_message",
+    GoodbyeChannel(Option<i64>) => "goodbye_channel",
+    GoodbyeMessage(Option<String>) => "goodbye_message",
+    Autorole(Option<i64>) => "autorole",
+    WarnExpiryDays(i64) => "warn_expiry_days",
+    RaidLevel(i64) => "raid_level",
+    AppealsChannel(Option<i64>) => "appeals_channel",
+    TicketCategory(Option<i64>) => "ticket_category",
+    TicketStaffRole(Option<i64>) => "ticket_staff_role",
+    TicketLogChannel(Option<i64>) => "ticket_log_channel",
+    StarboardChannel(Option<i64>) => "starboard_channel",
+    StarboardThreshold(i64) => "starboard_threshold",
+    StarboardEmoji(String) => "starboard_emoji",
+    VoicePoints(bool) => "voice_points",
 }
 
 /// Returns false if the word was already blocked.

@@ -7,7 +7,7 @@ use crate::db::shop::{self, NewItem, Purchase};
 use crate::db::{self, SqlId};
 use crate::error::bail;
 use crate::paginate::{pages_from_lines, paginate};
-use crate::ui;
+use crate::{ui, util};
 
 async fn autocomplete_item(ctx: Context<'_>, partial: &str) -> CreateAutocompleteResponse {
     let items = match ctx.guild_id() {
@@ -53,6 +53,9 @@ pub async fn shop(ctx: Context<'_>) -> Result<(), Error> {
             let mut details = Vec::new();
             if let Some(role) = item.role_id {
                 details.push(format!("Gives <@&{role}>"));
+            }
+            if let Some(effect) = effect_summary(item) {
+                details.push(effect);
             }
             match item.stock {
                 Some(0) => details.push("Sold out".to_string()),
@@ -133,6 +136,7 @@ pub async fn buy(
             }
             format!("You now have <@&{role}>.")
         }
+        None if item.effect.is_some() => "Use it any time with `/use`.".to_string(),
         None => "It's in your `/inventory`.".to_string(),
     };
 
@@ -188,6 +192,7 @@ pub async fn manageshop(_ctx: Context<'_>) -> Result<(), Error> {
 
 /// Put a new item up for sale
 #[poise::command(slash_command, guild_only, rename = "add")]
+#[allow(clippy::too_many_arguments)] // each argument is a slash command option
 async fn shop_add(
     ctx: Context<'_>,
     #[description = "Item name"]
@@ -203,11 +208,27 @@ async fn shop_add(
     #[description = "How many can be sold. Leave empty for unlimited."]
     #[min = 1]
     stock: Option<i64>,
+    #[description = "What happens when the item is used"] effect: Option<ItemEffect>,
+    #[description = "Boost: minutes of double points. Lootbox: most coins inside."]
+    #[min = 1]
+    #[max = 1000000]
+    effect_value: Option<i64>,
 ) -> Result<(), Error> {
     let name = name.trim();
     if name.is_empty() {
         bail!("Give the item a name.");
     }
+    let effect = match (effect, effect_value) {
+        (Some(_), _) if role.is_some() => {
+            bail!("An item can give a role or have an effect, not both.")
+        }
+        (Some(ItemEffect::PointsBoost), value) => Some(("boost", value.unwrap_or(60))),
+        (Some(ItemEffect::Lootbox), Some(value)) => Some(("lootbox", value)),
+        (Some(ItemEffect::Lootbox), None) => {
+            bail!("A lootbox needs an `effect_value`: the most coins it can hold.")
+        }
+        (None, _) => None,
+    };
     if let Some(role) = &role {
         ensure_assignable(ctx, role).await?;
     }
@@ -226,6 +247,8 @@ async fn shop_add(
             price,
             role_id: role.as_ref().map(|r| r.id.sql()),
             stock,
+            effect: effect.map(|(kind, _)| kind),
+            effect_value: effect.map(|(_, value)| value),
         },
     )
     .await?;
@@ -264,4 +287,93 @@ async fn shop_remove(
         )),
     )
     .await
+}
+
+#[derive(Debug, Clone, Copy, poise::ChoiceParameter)]
+pub enum ItemEffect {
+    #[name = "Points boost (double points)"]
+    PointsBoost,
+    #[name = "Lootbox (random coins)"]
+    Lootbox,
+}
+
+/// "Doubles points for 1 hour" / "Holds up to 500 coins"
+fn effect_summary(item: &shop::Item) -> Option<String> {
+    let value = item.effect_value.unwrap_or(0);
+    match item.effect.as_deref()? {
+        "boost" => Some(format!(
+            "Doubles points for {}",
+            util::format_duration(value as u64 * util::MINUTE)
+        )),
+        "lootbox" => Some(format!("Holds up to {} coins", ui::num(value))),
+        _ => None,
+    }
+}
+
+async fn autocomplete_owned(ctx: Context<'_>, partial: &str) -> CreateAutocompleteResponse {
+    let items = match ctx.guild_id() {
+        Some(guild_id) => {
+            shop::search_inventory(&ctx.data().db, guild_id, ctx.author().id, partial)
+                .await
+                .unwrap_or_default()
+        }
+        None => Vec::new(),
+    };
+    let choices = items
+        .into_iter()
+        .map(|(name, quantity)| AutocompleteChoice::new(format!("{name} × {quantity}"), name))
+        .collect();
+    CreateAutocompleteResponse::new().set_choices(choices)
+}
+
+/// Use an item from your inventory
+#[poise::command(slash_command, guild_only, rename = "use", category = "Shop")]
+pub async fn use_item(
+    ctx: Context<'_>,
+    #[description = "Item to use"]
+    #[autocomplete = "autocomplete_owned"]
+    item: String,
+) -> Result<(), Error> {
+    let guild_id = guild_id(ctx)?;
+    let user_id = ctx.author().id;
+    let db = &ctx.data().db;
+    let Some(item) = shop::find(db, guild_id, &item).await? else {
+        bail!("There's no item called **{}**.", item.trim());
+    };
+    let value = item.effect_value.unwrap_or(0);
+    let effect = item.effect.as_deref();
+    if !matches!(effect, Some("boost" | "lootbox")) {
+        bail!("**{}** is a collectible. It can't be used.", item.name);
+    }
+    if !shop::consume(db, guild_id, user_id, item.item_id).await? {
+        bail!("You don't have a **{}**. Buy one with `/buy`.", item.name);
+    }
+
+    let text = if effect == Some("boost") {
+        let ends = db::members::extend_boost(
+            db,
+            guild_id,
+            user_id,
+            value * util::MINUTE as i64,
+            util::now(),
+        )
+        .await?;
+        format!(
+            "You used **{}**. Your points are doubled until {}.",
+            item.name,
+            ui::timestamp(ends, 'R')
+        )
+    } else {
+        let currency = ctx.data().config(guild_id).await?.currency_name.clone();
+        let coins = fastrand::i64((value / 4).max(1)..=value.max(1));
+        let balance = db::members::add_balance(db, guild_id, user_id, coins).await?;
+        format!(
+            "You opened **{}** and found **{}**.
+Wallet {}",
+            item.name,
+            ui::money(coins, &currency),
+            ui::money(balance, &currency)
+        )
+    };
+    ui::send(ctx, ui::success(text)).await
 }

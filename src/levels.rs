@@ -3,12 +3,12 @@
 //! points than the last.
 
 use poise::serenity_prelude as serenity;
-use serenity::{CreateMessage, GuildId, Http, Message, RoleId, UserId};
+use serenity::{ChannelId, CreateMessage, GuildId, Http, Message, RoleId, User, UserId};
 use tracing::warn;
 
 use crate::data::{Data, Error};
 use crate::db;
-use crate::ui;
+use crate::{ui, util};
 
 /// Points earned per eligible message.
 const POINTS_PER_MESSAGE: std::ops::RangeInclusive<i64> = 15..=25;
@@ -36,6 +36,9 @@ pub fn progress(points: i64) -> (i64, i64, i64) {
     (level, points - floor, ceiling - floor)
 }
 
+/// Points earned per minute in voice.
+pub const VOICE_POINTS_PER_MINUTE: i64 = 5;
+
 /// Awards points for a message and handles level-ups.
 pub async fn on_message(ctx: &serenity::Context, data: &Data, msg: &Message) -> Result<(), Error> {
     let Some(guild_id) = msg.guild_id else {
@@ -47,9 +50,36 @@ pub async fn on_message(ctx: &serenity::Context, data: &Data, msg: &Message) -> 
     if !data.take_points_cooldown(guild_id, msg.author.id) {
         return Ok(());
     }
+    let roles = msg.member.as_ref().map(|m| m.roles.clone());
+    award(
+        ctx,
+        data,
+        guild_id,
+        &msg.author,
+        fastrand::i64(POINTS_PER_MESSAGE),
+        roles,
+        Some(msg.channel_id),
+    )
+    .await
+}
 
-    let gained = fastrand::i64(POINTS_PER_MESSAGE);
-    let total = db::members::add_points(&data.db, guild_id, msg.author.id, gained).await?;
+/// Adds points (doubled during a boost), then pays out and announces any
+/// level-ups. `roles` are the member's current roles if already known, and
+/// `fallback_channel` is where to announce when no level-up channel is set.
+pub async fn award(
+    ctx: &serenity::Context,
+    data: &Data,
+    guild_id: GuildId,
+    user: &User,
+    points: i64,
+    roles: Option<Vec<RoleId>>,
+    fallback_channel: Option<ChannelId>,
+) -> Result<(), Error> {
+    let row = db::members::get(&data.db, guild_id, user.id).await?;
+    let boosted = row.boost_until.is_some_and(|until| until > util::now());
+    let gained = if boosted { points * 2 } else { points };
+
+    let total = db::members::add_points(&data.db, guild_id, user.id, gained).await?;
     let before = level_for_points(total - gained);
     let after = level_for_points(total);
     if after <= before {
@@ -58,26 +88,29 @@ pub async fn on_message(ctx: &serenity::Context, data: &Data, msg: &Message) -> 
 
     let config = data.config(guild_id).await?;
     let reward: i64 = (before + 1..=after).map(|l| l * COINS_PER_LEVEL).sum();
-    db::members::add_balance(&data.db, guild_id, msg.author.id, reward).await?;
+    db::members::add_balance(&data.db, guild_id, user.id, reward).await?;
 
-    let current_roles = msg
-        .member
-        .as_ref()
-        .map(|m| m.roles.clone())
-        .unwrap_or_default();
-    let granted = sync_level_roles(
-        &ctx.http,
-        data,
-        guild_id,
-        msg.author.id,
-        after,
-        &current_roles,
-    )
-    .await?;
+    let current_roles = match roles {
+        Some(roles) => roles,
+        None => guild_id
+            .member(ctx, user.id)
+            .await
+            .map(|m| m.roles)
+            .unwrap_or_default(),
+    };
+    let granted =
+        sync_level_roles(&ctx.http, data, guild_id, user.id, after, &current_roles).await?;
 
     if !config.levelup_messages {
         return Ok(());
     }
+    let Some(channel) = config
+        .levelup_channel
+        .map(db::channel_id)
+        .or(fallback_channel)
+    else {
+        return Ok(());
+    };
 
     let mut lines = vec![
         format!("Reached **level {after}**"),
@@ -87,12 +120,10 @@ pub async fn on_message(ctx: &serenity::Context, data: &Data, msg: &Message) -> 
         let roles: Vec<String> = granted.iter().map(|r| format!("<@&{r}>")).collect();
         lines.push(format!("Unlocked {}", roles.join(", ")));
     }
-    let embed = ui::profile(&msg.author).description(lines.join("\n"));
-
-    let channel = config
-        .levelup_channel
-        .map(db::channel_id)
-        .unwrap_or(msg.channel_id);
+    let embed = ui::profile(user).description(lines.join(
+        "
+",
+    ));
     if let Err(e) = channel
         .send_message(&ctx.http, CreateMessage::new().embed(embed))
         .await

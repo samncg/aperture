@@ -1,12 +1,16 @@
+mod audit;
 mod automod;
 mod logs;
+pub mod members;
+pub mod starboard;
+pub mod voice;
 
 use poise::serenity_prelude as serenity;
 use serenity::FullEvent;
 use tracing::info;
 
 use crate::data::{Data, Error};
-use crate::levels;
+use crate::{components, levels};
 
 pub async fn handle(
     framework: poise::FrameworkContext<'_, Data, Error>,
@@ -59,6 +63,30 @@ pub async fn handle(
             event,
         } => {
             logs::message_edited(ctx, data, old_if_available.as_ref(), new.as_ref(), event).await?;
+        }
+        FullEvent::GuildMemberAddition { new_member } => {
+            members::member_joined(ctx, data, new_member).await?;
+        }
+        FullEvent::GuildMemberRemoval { guild_id, user, .. } => {
+            members::member_left(ctx, data, *guild_id, user).await?;
+        }
+        FullEvent::GuildAuditLogEntryCreate { entry, guild_id } => {
+            audit::entry_created(ctx, data, entry, *guild_id).await?;
+        }
+        FullEvent::GuildCreate { guild, .. } => {
+            voice::seed(ctx, data, guild);
+        }
+        FullEvent::VoiceStateUpdate { new, .. } => {
+            voice::state_changed(ctx, data, new).await?;
+        }
+        FullEvent::ReactionAdd { add_reaction } => {
+            starboard::reaction_changed(ctx, data, add_reaction).await?;
+        }
+        FullEvent::ReactionRemove { removed_reaction } => {
+            starboard::reaction_changed(ctx, data, removed_reaction).await?;
+        }
+        FullEvent::InteractionCreate { interaction } => {
+            components::handle(ctx, data, interaction).await;
         }
         _ => {}
     }

@@ -1,11 +1,19 @@
 mod automod;
 mod cases;
+mod community;
+mod context;
 mod economy;
+mod games;
 mod general;
+mod giveaways;
 mod levels;
 mod moderation;
+mod protection;
+mod rolepanels;
 mod settings;
 mod shop;
+mod tickets;
+mod utility;
 
 use poise::serenity_prelude as serenity;
 use serenity::{
@@ -18,24 +26,31 @@ use crate::error::{bail, user_error};
 use crate::util;
 
 /// The order categories appear in /help.
-pub const CATEGORIES: [&str; 8] = [
+pub const CATEGORIES: [&str; 12] = [
     "General",
     "Moderation",
     "Cases",
     "Automod",
+    "Protection",
     "Economy",
+    "Games",
     "Shop",
     "Levels",
+    "Community",
+    "Utility",
     "Settings",
 ];
 
 pub fn all() -> Vec<poise::Command<Data, Error>> {
     vec![
+        // General
         general::help(),
         general::ping(),
         general::userinfo(),
         general::serverinfo(),
         general::avatar(),
+        context::userinfo_menu(),
+        // Moderation
         moderation::warn(),
         moderation::timeout(),
         moderation::untimeout(),
@@ -46,25 +61,58 @@ pub fn all() -> Vec<poise::Command<Data, Error>> {
         moderation::slowmode(),
         moderation::lock(),
         moderation::unlock(),
+        context::warn_author(),
+        context::delete_and_warn(),
+        // Cases
         cases::case(),
         cases::history(),
         cases::warnings(),
         cases::clearwarnings(),
+        cases::note(),
+        context::history_menu(),
+        context::note_menu(),
+        // Automod and protection
         automod::automod(),
+        protection::raid(),
+        // Economy and games
         economy::balance(),
+        economy::deposit(),
+        economy::withdraw(),
         economy::daily(),
         economy::work(),
         economy::pay(),
-        economy::coinflip(),
         economy::leaderboard(),
         economy::eco(),
+        games::coinflip(),
+        games::dice(),
+        games::slots(),
+        games::blackjack(),
+        // Shop
         shop::shop(),
         shop::buy(),
+        shop::use_item(),
         shop::inventory(),
         shop::manageshop(),
+        // Levels
         levels::rank(),
         levels::points(),
         levels::levelroles(),
+        // Community
+        community::welcome(),
+        community::goodbye(),
+        community::autorole(),
+        community::starboard(),
+        rolepanels::rolepanel(),
+        giveaways::giveaway(),
+        tickets::tickets(),
+        tickets::ticket(),
+        // Utility
+        utility::remind(),
+        utility::reminders(),
+        utility::announce(),
+        utility::message(),
+        utility::countdown(),
+        // Settings
         settings::config(),
         settings::escalation(),
     ]

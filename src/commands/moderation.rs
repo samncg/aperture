@@ -12,7 +12,7 @@ use crate::{db, ui, util};
 
 /// Checks that both the moderator and the bot outrank `target`.
 /// Returns their member data, or None if they aren't in the server.
-async fn check_target(ctx: Context<'_>, target: &User) -> Result<Option<Member>, Error> {
+pub async fn check_target(ctx: Context<'_>, target: &User) -> Result<Option<Member>, Error> {
     let guild_id = guild_id(ctx)?;
     let name = target.display_name();
     if target.id == ctx.author().id {
@@ -153,10 +153,27 @@ pub async fn warn(
     reason: String,
 ) -> Result<(), Error> {
     check_target(ctx, &member).await?;
-    let outcome = run(ctx, &member, Action::Warn, Some(reason), None, 0).await?;
+    let embed = warn_member(ctx, &member, reason).await?;
+    ui::send(ctx, embed).await
+}
+
+/// Warns a member, applies any escalation rule, and returns the confirmation.
+/// The caller must run `check_target` first.
+pub async fn warn_member(
+    ctx: Context<'_>,
+    member: &User,
+    reason: String,
+) -> Result<CreateEmbed, Error> {
+    let outcome = run(ctx, member, Action::Warn, Some(reason), None, 0).await?;
 
     let guild_id = guild_id(ctx)?;
-    let count = db::moderation::count_active_warnings(&ctx.data().db, guild_id, member.id).await?;
+    let cutoff = ctx
+        .data()
+        .config(guild_id)
+        .await?
+        .warning_cutoff(util::now());
+    let count =
+        db::moderation::count_active_warnings(&ctx.data().db, guild_id, member.id, cutoff).await?;
     let mut extra = format!("They now have {}.", ui::plural(count, "active warning"));
 
     let bot = bot_user(ctx);
@@ -165,7 +182,7 @@ pub async fn warn(
         ctx.data(),
         guild_id,
         &guild_name(ctx),
-        &member,
+        member,
         &bot,
         count,
     )
@@ -190,11 +207,7 @@ pub async fn warn(
         )),
     }
 
-    ui::send(
-        ctx,
-        outcome_embed(&member, Action::Warn, &outcome, Some(extra)),
-    )
-    .await
+    Ok(outcome_embed(member, Action::Warn, &outcome, Some(extra)))
 }
 
 /// Time out a member so they can't chat or join voice

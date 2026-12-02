@@ -25,7 +25,27 @@ struct State {
     recent_messages: Mutex<HashMap<(GuildId, UserId), VecDeque<Instant>>>,
     /// Messages the bot removed itself, so the message log doesn't report them twice.
     bot_deleted: Mutex<HashSet<MessageId>>,
+    recent_joins: Mutex<HashMap<GuildId, VecDeque<Instant>>>,
+    raids: Mutex<HashMap<GuildId, Raid>>,
+    voice_sessions: Mutex<HashMap<(GuildId, UserId), Instant>>,
+    /// Serialises starboard updates so a burst of reactions can't post a message twice.
+    starboard_lock: tokio::sync::Mutex<()>,
 }
+
+/// An active raid: a burst of joins was detected and protection is engaged.
+#[derive(Debug, Clone, Copy)]
+pub struct Raid {
+    /// Unix time the raid was first detected.
+    pub started_at: i64,
+    pub until: Instant,
+    pub kicked: u32,
+}
+
+/// Raid detection: this many joins within the window below.
+pub const RAID_JOINS: usize = 10;
+pub const RAID_WINDOW: Duration = Duration::from_secs(15);
+/// How long raid mode stays on after the last spike.
+pub const RAID_DURATION: Duration = Duration::from_secs(10 * 60);
 
 /// How long a member waits between messages that earn points.
 pub const POINTS_COOLDOWN: Duration = Duration::from_secs(60);
@@ -114,5 +134,105 @@ impl Data {
     /// Returns true if the bot deleted this message itself.
     pub fn take_bot_deleted(&self, message_id: MessageId) -> bool {
         self.state.bot_deleted.lock().unwrap().remove(&message_id)
+    }
+
+    // --- Raid protection ---------------------------------------------------
+
+    /// Records a join and returns true if joins have spiked.
+    pub fn record_join(&self, guild_id: GuildId) -> bool {
+        let mut joins = self.state.recent_joins.lock().unwrap();
+        let now = Instant::now();
+        let times = joins.entry(guild_id).or_default();
+        while times
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= RAID_WINDOW)
+        {
+            times.pop_front();
+        }
+        times.push_back(now);
+        times.len() >= RAID_JOINS
+    }
+
+    /// Starts raid mode, or extends it if already active. Returns true if it just started.
+    pub fn start_raid(&self, guild_id: GuildId, now_unix: i64) -> bool {
+        let mut raids = self.state.raids.lock().unwrap();
+        let until = Instant::now() + RAID_DURATION;
+        match raids.get_mut(&guild_id) {
+            Some(raid) if raid.until > Instant::now() => {
+                raid.until = until;
+                false
+            }
+            _ => {
+                raids.insert(
+                    guild_id,
+                    Raid {
+                        started_at: now_unix,
+                        until,
+                        kicked: 0,
+                    },
+                );
+                true
+            }
+        }
+    }
+
+    pub fn active_raid(&self, guild_id: GuildId) -> Option<Raid> {
+        let raids = self.state.raids.lock().unwrap();
+        raids
+            .get(&guild_id)
+            .copied()
+            .filter(|raid| raid.until > Instant::now())
+    }
+
+    pub fn note_raid_kick(&self, guild_id: GuildId) {
+        if let Some(raid) = self.state.raids.lock().unwrap().get_mut(&guild_id) {
+            raid.kicked += 1;
+        }
+    }
+
+    /// Ends raid mode. Returns the raid if one was active.
+    pub fn end_raid(&self, guild_id: GuildId) -> Option<Raid> {
+        let raid = self.state.raids.lock().unwrap().remove(&guild_id);
+        raid.filter(|r| r.until > Instant::now())
+    }
+
+    // --- Voice points ------------------------------------------------------
+
+    pub fn start_voice(&self, guild_id: GuildId, user_id: UserId) {
+        self.state
+            .voice_sessions
+            .lock()
+            .unwrap()
+            .entry((guild_id, user_id))
+            .or_insert_with(Instant::now);
+    }
+
+    /// Ends a voice session and returns the whole minutes not yet credited.
+    pub fn end_voice(&self, guild_id: GuildId, user_id: UserId) -> u64 {
+        self.state
+            .voice_sessions
+            .lock()
+            .unwrap()
+            .remove(&(guild_id, user_id))
+            .map_or(0, |start| start.elapsed().as_secs() / 60)
+    }
+
+    /// Takes the whole minutes earned so far by everyone in voice, keeping
+    /// their sessions running. Returns (guild, user, minutes).
+    pub fn drain_voice_minutes(&self) -> Vec<(GuildId, UserId, u64)> {
+        let mut sessions = self.state.voice_sessions.lock().unwrap();
+        let mut earned = Vec::new();
+        for ((guild_id, user_id), start) in sessions.iter_mut() {
+            let minutes = start.elapsed().as_secs() / 60;
+            if minutes > 0 {
+                *start += Duration::from_secs(minutes * 60);
+                earned.push((*guild_id, *user_id, minutes));
+            }
+        }
+        earned
+    }
+
+    pub fn starboard_lock(&self) -> &tokio::sync::Mutex<()> {
+        &self.state.starboard_lock
     }
 }

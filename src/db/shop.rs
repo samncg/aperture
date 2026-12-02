@@ -11,6 +11,9 @@ pub struct Item {
     pub price: i64,
     pub role_id: Option<i64>,
     pub stock: Option<i64>,
+    /// "boost" (double points for `effect_value` minutes) or "lootbox" (up to `effect_value` coins).
+    pub effect: Option<String>,
+    pub effect_value: Option<i64>,
 }
 
 pub struct NewItem<'a> {
@@ -19,6 +22,8 @@ pub struct NewItem<'a> {
     pub price: i64,
     pub role_id: Option<i64>,
     pub stock: Option<i64>,
+    pub effect: Option<&'a str>,
+    pub effect_value: Option<i64>,
 }
 
 pub enum Purchase {
@@ -29,7 +34,7 @@ pub enum Purchase {
 
 pub async fn list(pool: &SqlitePool, guild_id: GuildId) -> Result<Vec<Item>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT item_id, name, description, price, role_id, stock FROM shop_items
+        "SELECT item_id, name, description, price, role_id, stock, effect, effect_value FROM shop_items
          WHERE guild_id = ? ORDER BY price, name",
     )
     .bind(guild_id.sql())
@@ -44,7 +49,7 @@ pub async fn find(
     name: &str,
 ) -> Result<Option<Item>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT item_id, name, description, price, role_id, stock FROM shop_items
+        "SELECT item_id, name, description, price, role_id, stock, effect, effect_value FROM shop_items
          WHERE guild_id = ? AND name = ?",
     )
     .bind(guild_id.sql())
@@ -68,7 +73,7 @@ pub async fn search(
             .replace('_', "\\_")
     );
     sqlx::query_as(
-        "SELECT item_id, name, description, price, role_id, stock FROM shop_items
+        "SELECT item_id, name, description, price, role_id, stock, effect, effect_value FROM shop_items
          WHERE guild_id = ? AND name LIKE ? ESCAPE '\\' ORDER BY price, name LIMIT 25",
     )
     .bind(guild_id.sql())
@@ -84,8 +89,9 @@ pub async fn add(
     item: NewItem<'_>,
 ) -> Result<bool, sqlx::Error> {
     let result = sqlx::query(
-        "INSERT INTO shop_items (guild_id, name, description, price, role_id, stock)
-         VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+        "INSERT INTO shop_items
+             (guild_id, name, description, price, role_id, stock, effect, effect_value)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
     )
     .bind(guild_id.sql())
     .bind(item.name)
@@ -93,6 +99,8 @@ pub async fn add(
     .bind(item.price)
     .bind(item.role_id)
     .bind(item.stock)
+    .bind(item.effect)
+    .bind(item.effect_value)
     .execute(pool)
     .await?;
     Ok(result.rows_affected() > 0)
@@ -196,6 +204,59 @@ pub async fn inventory(
     )
     .bind(guild_id.sql())
     .bind(user_id.sql())
+    .fetch_all(pool)
+    .await
+}
+
+/// Removes one of an item from the member's inventory. Returns false if they don't have one.
+pub async fn consume(
+    pool: &SqlitePool,
+    guild_id: GuildId,
+    user_id: UserId,
+    item_id: i64,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "UPDATE inventory SET quantity = quantity - 1
+         WHERE guild_id = ? AND user_id = ? AND item_id = ? AND quantity > 0",
+    )
+    .bind(guild_id.sql())
+    .bind(user_id.sql())
+    .bind(item_id)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// A LIKE pattern matching names that contain `partial`, with wildcards escaped.
+fn like_pattern(partial: &str) -> String {
+    format!(
+        "%{}%",
+        partial
+            .trim()
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    )
+}
+
+/// Item names in a member's inventory containing `partial`, for autocomplete.
+pub async fn search_inventory(
+    pool: &SqlitePool,
+    guild_id: GuildId,
+    user_id: UserId,
+    partial: &str,
+) -> Result<Vec<(String, i64)>, sqlx::Error> {
+    let pattern = like_pattern(partial);
+    sqlx::query_as(
+        "SELECT s.name, i.quantity FROM inventory i
+         JOIN shop_items s ON s.item_id = i.item_id
+         WHERE i.guild_id = ? AND i.user_id = ? AND i.quantity > 0
+           AND s.name LIKE ? ESCAPE '\\'
+         ORDER BY s.name LIMIT 25",
+    )
+    .bind(guild_id.sql())
+    .bind(user_id.sql())
+    .bind(pattern)
     .fetch_all(pool)
     .await
 }

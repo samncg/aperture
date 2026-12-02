@@ -37,7 +37,7 @@ fn daily_reward(streak: i64) -> i64 {
     DAILY_BASE + DAILY_STREAK_BONUS * (streak - 1).clamp(0, DAILY_MAX_BONUS_DAYS)
 }
 
-async fn currency(ctx: Context<'_>) -> Result<String, Error> {
+pub async fn currency(ctx: Context<'_>) -> Result<String, Error> {
     Ok(ctx
         .data()
         .config(guild_id(ctx)?)
@@ -46,7 +46,7 @@ async fn currency(ctx: Context<'_>) -> Result<String, Error> {
         .clone())
 }
 
-/// Check your balance, or someone else's
+/// Check your wallet and bank, or someone else's
 #[poise::command(slash_command, guild_only, category = "Economy")]
 pub async fn balance(
     ctx: Context<'_>,
@@ -55,18 +55,105 @@ pub async fn balance(
     let user = member.as_ref().unwrap_or_else(|| ctx.author());
     let guild_id = guild_id(ctx)?;
     let currency = currency(ctx).await?;
-    let row = members::get(&ctx.data().db, guild_id, user.id).await?;
+    let db = &ctx.data().db;
+    let interest = members::accrue_interest(db, guild_id, user.id, util::now()).await?;
+    let row = members::get(db, guild_id, user.id).await?;
 
-    let mut embed =
-        ui::profile(user).description(format!("**{}**", ui::money(row.balance, &currency)));
-    if row.balance > 0 {
-        let rank = members::rank(&ctx.data().db, guild_id, user.id, Board::Coins).await?;
-        let mut footer = format!("Rank #{rank}");
-        if row.daily_streak > 1 {
-            footer.push_str(&format!(" · {}-day streak", row.daily_streak));
-        }
-        embed = embed.footer(ui::footer(footer));
+    let mut lines = vec![
+        format!("**Wallet** {}", ui::money(row.balance, &currency)),
+        format!("**Bank** {}", ui::money(row.bank, &currency)),
+    ];
+    if interest > 0 {
+        lines.push(format!(
+            "+{} interest since last time",
+            ui::money(interest, &currency)
+        ));
     }
+    let mut embed = ui::profile(user).description(lines.join(
+        "
+",
+    ));
+    let mut footer = Vec::new();
+    if row.balance + row.bank > 0 {
+        let rank = members::rank(db, guild_id, user.id, Board::Coins).await?;
+        footer.push(format!("Rank #{rank}"));
+    }
+    if row.daily_streak > 1 {
+        footer.push(format!("{}-day streak", row.daily_streak));
+    }
+    footer.push(format!(
+        "Bank earns {}% a day",
+        members::INTEREST_BPS as f64 / 100.0
+    ));
+    embed = embed.footer(ui::footer(footer.join(" · ")));
+    ui::send(ctx, embed).await
+}
+
+/// Reads an amount like `250`, `1,000`, `all` or `half` against what's available.
+fn parse_amount(input: &str, available: i64) -> Result<i64, Error> {
+    let input = input.trim().to_lowercase().replace([',', '_'], "");
+    let amount = match input.as_str() {
+        "all" | "max" => available,
+        "half" => available / 2,
+        _ => input.parse::<i64>().map_err(|_| {
+            crate::error::user_error(format!(
+                "**{input}** isn't an amount. Use a number, `half` or `all`."
+            ))
+        })?,
+    };
+    if amount <= 0 {
+        bail!("There's nothing to move.");
+    }
+    Ok(amount)
+}
+
+/// Move coins from your wallet into the bank, where they earn interest
+#[poise::command(slash_command, guild_only, category = "Economy")]
+pub async fn deposit(
+    ctx: Context<'_>,
+    #[description = "How much: a number, half or all"] amount: String,
+) -> Result<(), Error> {
+    let guild_id = guild_id(ctx)?;
+    let user_id = ctx.author().id;
+    let currency = currency(ctx).await?;
+    let db = &ctx.data().db;
+    let now = util::now();
+    members::accrue_interest(db, guild_id, user_id, now).await?;
+    let row = members::get(db, guild_id, user_id).await?;
+    let amount = parse_amount(&amount, row.balance)?;
+    let Some((wallet, bank)) = members::deposit(db, guild_id, user_id, amount, now).await? else {
+        bail!(
+            "Your wallet only has **{}**.",
+            ui::money(row.balance, &currency)
+        );
+    };
+    let embed =
+        ui::success(format!("Deposited **{}**.", ui::money(amount, &currency))).footer(ui::footer(
+            format!("Wallet {} · Bank {}", ui::num(wallet), ui::num(bank)),
+        ));
+    ui::send(ctx, embed).await
+}
+
+/// Take coins out of the bank
+#[poise::command(slash_command, guild_only, category = "Economy")]
+pub async fn withdraw(
+    ctx: Context<'_>,
+    #[description = "How much: a number, half or all"] amount: String,
+) -> Result<(), Error> {
+    let guild_id = guild_id(ctx)?;
+    let user_id = ctx.author().id;
+    let currency = currency(ctx).await?;
+    let db = &ctx.data().db;
+    members::accrue_interest(db, guild_id, user_id, util::now()).await?;
+    let row = members::get(db, guild_id, user_id).await?;
+    let amount = parse_amount(&amount, row.bank)?;
+    let Some((wallet, bank)) = members::withdraw(db, guild_id, user_id, amount).await? else {
+        bail!("Your bank only has **{}**.", ui::money(row.bank, &currency));
+    };
+    let embed =
+        ui::success(format!("Withdrew **{}**.", ui::money(amount, &currency))).footer(ui::footer(
+            format!("Wallet {} · Bank {}", ui::num(wallet), ui::num(bank)),
+        ));
     ui::send(ctx, embed).await
 }
 
@@ -199,66 +286,6 @@ pub async fn pay(
     .footer(ui::footer(format!(
         "Your balance {}",
         ui::money(remaining, &currency)
-    )));
-    ui::send(ctx, embed).await
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, poise::ChoiceParameter)]
-pub enum Side {
-    Heads,
-    Tails,
-}
-
-impl Side {
-    fn word(self) -> &'static str {
-        match self {
-            Self::Heads => "heads",
-            Self::Tails => "tails",
-        }
-    }
-}
-
-/// Bet coins on a coin flip. Win and you double your bet.
-#[poise::command(slash_command, guild_only, category = "Economy")]
-pub async fn coinflip(
-    ctx: Context<'_>,
-    #[description = "Heads or tails?"] call: Side,
-    #[description = "How much to bet"]
-    #[min = 1]
-    bet: i64,
-) -> Result<(), Error> {
-    let guild_id = guild_id(ctx)?;
-    let currency = currency(ctx).await?;
-    let db = &ctx.data().db;
-
-    let landed = if fastrand::bool() {
-        Side::Heads
-    } else {
-        Side::Tails
-    };
-    let won = landed == call;
-    let Some(balance) = members::settle_bet(db, guild_id, ctx.author().id, bet, won).await? else {
-        let balance = members::get(db, guild_id, ctx.author().id).await?.balance;
-        bail!(
-            "You can't cover that bet. Your balance is **{}**.",
-            ui::money(balance, &currency)
-        );
-    };
-
-    let text = format!(
-        "The coin landed on **{}**. You {} **{}**.",
-        landed.word(),
-        if won { "won" } else { "lost" },
-        ui::money(bet, &currency)
-    );
-    let embed = if won {
-        ui::success(text)
-    } else {
-        ui::error(text)
-    };
-    let embed = embed.footer(ui::footer(format!(
-        "Balance {}",
-        ui::money(balance, &currency)
     )));
     ui::send(ctx, embed).await
 }
@@ -405,5 +432,20 @@ mod tests {
         assert_eq!(daily_reward(2), 120);
         assert_eq!(daily_reward(11), 300);
         assert_eq!(daily_reward(50), 300);
+    }
+}
+
+#[cfg(test)]
+mod amount_tests {
+    use super::parse_amount;
+
+    #[test]
+    fn parses_amounts() {
+        assert_eq!(parse_amount("250", 1000).unwrap(), 250);
+        assert_eq!(parse_amount("1,000", 5000).unwrap(), 1000);
+        assert_eq!(parse_amount("all", 700).unwrap(), 700);
+        assert_eq!(parse_amount("half", 700).unwrap(), 350);
+        assert!(parse_amount("lots", 700).is_err());
+        assert!(parse_amount("all", 0).is_err());
     }
 }
