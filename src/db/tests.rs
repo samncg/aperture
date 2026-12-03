@@ -429,3 +429,239 @@ async fn utility_features() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn engagement_features() {
+    let pool = test_pool().await;
+    let channel = ChannelId::new(20);
+
+    engagement::set_game(&pool, G, channel, "wordchain")
+        .await
+        .unwrap();
+    let game = engagement::game_in(&pool, channel).await.unwrap().unwrap();
+    assert_eq!((game.kind.as_str(), game.count), ("wordchain", 0));
+    assert!(
+        engagement::advance_game(&pool, channel, 0, A, Some("apple"))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !engagement::advance_game(&pool, channel, 0, B, Some("egg"))
+            .await
+            .unwrap()
+    );
+    assert!(
+        engagement::word_used(&pool, channel, "apple")
+            .await
+            .unwrap()
+    );
+    engagement::reset_game(&pool, channel).await.unwrap();
+    assert!(
+        !engagement::word_used(&pool, channel, "apple")
+            .await
+            .unwrap()
+    );
+    let game = engagement::game_in(&pool, channel).await.unwrap().unwrap();
+    assert_eq!((game.count, game.high_score), (0, 1));
+    assert_eq!(engagement::guild_games(&pool, G).await.unwrap().len(), 1);
+    assert_eq!(
+        config::load(&pool, G).await.unwrap().game_channels,
+        vec![20]
+    );
+    assert!(engagement::remove_game(&pool, channel).await.unwrap());
+
+    engagement::set_birthday(&pool, G, A, 12, 3).await.unwrap();
+    assert_eq!(
+        engagement::birthdays_on(&pool, G, 12, 3).await.unwrap(),
+        vec![10]
+    );
+    assert_eq!(engagement::birthdays(&pool, G).await.unwrap().len(), 1);
+    assert!(engagement::remove_birthday(&pool, G, A).await.unwrap());
+
+    let options = vec!["Pizza".to_string(), "Tacos".to_string()];
+    let poll = engagement::create_poll(&pool, G, channel, A, "Lunch?", &options, 0)
+        .await
+        .unwrap();
+    engagement::set_poll_message(&pool, poll, MessageId::new(60))
+        .await
+        .unwrap();
+    assert_eq!(engagement::vote(&pool, poll, A, 1).await.unwrap(), Some(1));
+    assert_eq!(engagement::vote(&pool, poll, B, 1).await.unwrap(), Some(1));
+    assert_eq!(engagement::vote(&pool, poll, B, 1).await.unwrap(), None);
+    assert_eq!(engagement::tally(&pool, poll, 2).await.unwrap(), vec![0, 1]);
+    let loaded = engagement::get_poll(&pool, poll).await.unwrap().unwrap();
+    assert_eq!(loaded.option_list(), vec!["Pizza", "Tacos"]);
+    assert_eq!(engagement::take_due_polls(&pool, 5).await.unwrap().len(), 1);
+    assert!(
+        engagement::take_due_polls(&pool, 5)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let idea = engagement::create_suggestion(&pool, G, channel, A, "More emojis")
+        .await
+        .unwrap();
+    engagement::set_suggestion_message(&pool, idea, MessageId::new(61))
+        .await
+        .unwrap();
+    assert_eq!(
+        engagement::suggestion_vote(&pool, idea, A, true)
+            .await
+            .unwrap(),
+        Some(true)
+    );
+    assert_eq!(
+        engagement::suggestion_vote(&pool, idea, B, false)
+            .await
+            .unwrap(),
+        Some(false)
+    );
+    assert_eq!(
+        engagement::suggestion_votes(&pool, idea).await.unwrap(),
+        (1, 1)
+    );
+    engagement::set_suggestion_status(&pool, idea, "approved", Some("Soon"))
+        .await
+        .unwrap();
+    let found = engagement::get_suggestion(&pool, idea)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.status, "approved");
+}
+
+#[tokio::test]
+async fn server_tools_and_trading() {
+    let pool = test_pool().await;
+    let channel = ChannelId::new(20);
+
+    let responder = config::AutoResponder {
+        trigger: "ip".into(),
+        mode: "contains".into(),
+        response: "play.example.com".into(),
+    };
+    config::set_autoresponder(&pool, G, &responder)
+        .await
+        .unwrap();
+    assert_eq!(
+        config::load(&pool, G).await.unwrap().autoresponders.len(),
+        1
+    );
+    assert!(config::remove_autoresponder(&pool, G, "IP").await.unwrap());
+    config::set(&pool, G, Setting::BirthdayChannel(Some(5)))
+        .await
+        .unwrap();
+    assert_eq!(config::birthday_guilds(&pool).await.unwrap(), vec![1]);
+
+    let schedule = server::add_schedule(&pool, G, channel, "Rules", 3600, 1000)
+        .await
+        .unwrap();
+    let due = server::take_due_schedules(&pool, 1000 + 7200 + 5)
+        .await
+        .unwrap();
+    assert_eq!(due.len(), 1);
+    // Skips missed runs and lands on the next one in the future.
+    assert_eq!(due[0].next_run, 1000 + 3 * 3600);
+    assert_eq!(server::guild_schedules(&pool, G).await.unwrap().len(), 1);
+    assert!(server::remove_schedule(&pool, G, schedule).await.unwrap());
+
+    server::add_temp_voice(&pool, G, channel, A).await.unwrap();
+    assert_eq!(
+        server::temp_voice_owner(&pool, channel).await.unwrap(),
+        Some(10)
+    );
+    server::set_temp_voice_owner(&pool, channel, B)
+        .await
+        .unwrap();
+    assert_eq!(
+        server::temp_voice_owner(&pool, channel).await.unwrap(),
+        Some(11)
+    );
+    server::remove_temp_voice(&pool, channel).await.unwrap();
+
+    server::add_stat_channel(&pool, G, channel, "members", "Members: {value}")
+        .await
+        .unwrap();
+    server::set_stat_value(&pool, channel, "12").await.unwrap();
+    assert_eq!(
+        server::stat_channels(&pool).await.unwrap()[0]
+            .last_value
+            .as_deref(),
+        Some("12")
+    );
+    assert_eq!(
+        server::guild_stat_channels(&pool, G).await.unwrap().len(),
+        1
+    );
+    assert!(
+        server::remove_stat_channel(&pool, G, channel)
+            .await
+            .unwrap()
+    );
+
+    // Trading: A gives 100 coins for one of B's items.
+    shop::add(
+        &pool,
+        G,
+        shop::NewItem {
+            name: "Gem",
+            description: None,
+            price: 10,
+            role_id: None,
+            stock: None,
+            effect: None,
+            effect_value: None,
+        },
+    )
+    .await
+    .unwrap();
+    let gem = shop::find(&pool, G, "gem").await.unwrap().unwrap();
+    members::add_balance(&pool, G, A, 100).await.unwrap();
+    members::add_balance(&pool, G, B, 10).await.unwrap();
+    let give = shop::Offer {
+        coins: 100,
+        item: None,
+    };
+    let want = shop::Offer {
+        coins: 0,
+        item: Some((gem.item_id, 1)),
+    };
+    assert!(matches!(
+        shop::trade(&pool, G, (A, &give), (B, &want)).await.unwrap(),
+        shop::TradeResult::Short(id) if id == B
+    ));
+    assert_eq!(members::get(&pool, G, A).await.unwrap().balance, 100);
+    shop::purchase(&pool, G, B, &gem).await.unwrap();
+    assert!(matches!(
+        shop::trade(&pool, G, (A, &give), (B, &want)).await.unwrap(),
+        shop::TradeResult::Done
+    ));
+    assert_eq!(members::get(&pool, G, B).await.unwrap().balance, 100);
+    assert_eq!(
+        shop::inventory(&pool, G, A).await.unwrap(),
+        vec![("Gem".to_string(), 1)]
+    );
+
+    members::set_job(&pool, G, A, "barista").await.unwrap();
+    members::claim_work(&pool, G, A, 10, 5, None).await.unwrap();
+    let row = members::get(&pool, G, A).await.unwrap();
+    assert_eq!((row.job.as_deref(), row.shifts), (Some("barista"), 1));
+    assert_eq!(members::total_coins(&pool, G).await.unwrap(), 110);
+
+    moderation::create_case(
+        &pool,
+        moderation::NewCase {
+            guild_id: G,
+            action: "warn",
+            user_id: A,
+            moderator_id: B,
+            reason: None,
+            duration_secs: None,
+        },
+    )
+    .await
+    .unwrap();
+    let stats = moderation::moderator_stats(&pool, G, 0).await.unwrap();
+    assert_eq!(stats, vec![(11, "warn".to_string(), 1)]);
+}

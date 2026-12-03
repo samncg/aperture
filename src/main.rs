@@ -1,3 +1,4 @@
+mod card;
 mod commands;
 mod components;
 mod data;
@@ -7,6 +8,7 @@ mod events;
 mod levels;
 mod modal;
 mod moderation;
+mod music;
 mod paginate;
 mod tasks;
 mod template;
@@ -17,6 +19,7 @@ use std::env;
 
 use poise::serenity_prelude as serenity;
 use serenity::{CreateAllowedMentions, GatewayIntents, GuildId, User};
+use songbird::SerenityInit;
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
@@ -95,6 +98,7 @@ async fn main() {
 
     let mut client = match serenity::ClientBuilder::new(token, intents)
         .framework(framework)
+        .register_songbird()
         .cache_settings(cache_settings)
         .await
     {

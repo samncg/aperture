@@ -64,6 +64,7 @@ pub async fn member_joined(
     if raid_check(ctx, data, &config, member).await? {
         return Ok(());
     }
+    alt_check(ctx, &config, member).await;
 
     if let Some(role) = config.autorole
         && let Err(e) = ctx
@@ -169,6 +170,52 @@ async fn raid_check(
             Ok(false)
         }
     }
+}
+
+/// Flags accounts younger than the server's threshold in the mod log, with
+/// buttons to kick, ban or dismiss.
+async fn alt_check(ctx: &serenity::Context, config: &GuildConfig, member: &Member) {
+    let threshold = config.alt_age_days;
+    let Some(channel) = config.mod_log_channel.map(db::channel_id) else {
+        return;
+    };
+    if threshold <= 0 {
+        return;
+    }
+    let created = member.user.id.created_at().unix_timestamp();
+    let age_days = (util::now() - created) / util::DAY as i64;
+    if age_days >= threshold {
+        return;
+    }
+    let default_avatar = member.user.avatar.is_none();
+    let mut lines = vec![
+        format!("**Member** <@{0}> · `{0}`", member.user.id),
+        format!("**Account created** {}", ui::timestamp(created, 'R')),
+    ];
+    if default_avatar {
+        lines.push("**Avatar** default".to_string());
+    }
+    let embed = ui::caution(lines.join(
+        "
+",
+    ))
+    .author(
+        serenity::CreateEmbedAuthor::new(format!("Possible alt · {}", member.user.tag()))
+            .icon_url(member.user.face()),
+    )
+    .footer(ui::footer(format!(
+        "Accounts younger than {} are flagged",
+        ui::plural(threshold, "day")
+    )))
+    .timestamp(Timestamp::now());
+    let _ = channel
+        .send_message(
+            &ctx.http,
+            CreateMessage::new()
+                .embed(embed)
+                .components(vec![crate::components::verify::alt_buttons(member.user.id)]),
+        )
+        .await;
 }
 
 async fn alert_staff(ctx: &serenity::Context, config: &GuildConfig, level: i64) {

@@ -17,21 +17,6 @@ const DAILY_COOLDOWN: i64 = util::DAY as i64;
 const DAILY_STREAK_WINDOW: i64 = 2 * util::DAY as i64;
 
 const WORK_COOLDOWN: i64 = util::HOUR as i64;
-const WORK_PAY: std::ops::RangeInclusive<i64> = 40..=120;
-const JOBS: [&str; 12] = [
-    "brewing coffee",
-    "fixing bugs",
-    "delivering packages",
-    "walking dogs",
-    "tutoring students",
-    "designing logos",
-    "restocking shelves",
-    "editing videos",
-    "repairing bikes",
-    "baking bread",
-    "tending a garden",
-    "moderating a forum",
-];
 
 fn daily_reward(streak: i64) -> i64 {
     DAILY_BASE + DAILY_STREAK_BONUS * (streak - 1).clamp(0, DAILY_MAX_BONUS_DAYS)
@@ -212,7 +197,7 @@ pub async fn daily(ctx: Context<'_>) -> Result<(), Error> {
     ui::send(ctx, embed).await
 }
 
-/// Work a shift for some coins, once an hour
+/// Work a shift at your job, once an hour
 #[poise::command(slash_command, guild_only, category = "Economy")]
 pub async fn work(ctx: Context<'_>) -> Result<(), Error> {
     let guild_id = guild_id(ctx)?;
@@ -230,22 +215,46 @@ pub async fn work(ctx: Context<'_>) -> Result<(), Error> {
         );
     }
 
-    let pay = fastrand::i64(WORK_PAY);
-    let job = JOBS[fastrand::usize(..JOBS.len())];
+    let job = super::jobs::job_for(row.job.as_deref());
+    let pay = fastrand::i64(job.pay.0..=job.pay.1);
+    let task = job.tasks[fastrand::usize(..job.tasks.len())];
     let Some(balance) =
         members::claim_work(&ctx.data().db, guild_id, user_id, pay, now, row.last_work).await?
     else {
         bail!("You're already working a shift.");
     };
 
-    let embed = ui::success(format!(
-        "You spent an hour {job} and earned **{}**.",
+    let shifts = row.shifts + 1;
+    let mut text = format!(
+        "You spent an hour {task} as a **{}** and earned **{}**.",
+        job.name,
         ui::money(pay, &currency)
-    ))
-    .footer(ui::footer(format!(
-        "Balance {} · Work again in 1 hour",
-        ui::money(balance, &currency)
-    )));
+    );
+    if let Some(unlocked) = super::jobs::JOBS
+        .iter()
+        .find(|j| j.shifts_required == shifts && j.shifts_required > job.shifts_required)
+    {
+        text.push_str(&format!(
+            "
+You unlocked **{}**. Switch with `/job apply`.",
+            unlocked.name
+        ));
+    }
+    let footer = match super::jobs::next_unlock(shifts, job) {
+        Some(next) => format!(
+            "Wallet {} · Shift {} · {} unlocks at {}",
+            ui::money(balance, &currency),
+            ui::num(shifts),
+            next.name,
+            ui::num(next.shifts_required)
+        ),
+        None => format!(
+            "Wallet {} · Shift {}",
+            ui::money(balance, &currency),
+            ui::num(shifts)
+        ),
+    };
+    let embed = ui::success(text).footer(ui::footer(footer));
     ui::send(ctx, embed).await
 }
 

@@ -15,6 +15,8 @@ pub type Context<'a> = poise::Context<'a, Data, Error>;
 #[derive(Clone)]
 pub struct Data {
     pub db: SqlitePool,
+    /// Shared HTTP client for avatars, music and Spotify lookups.
+    pub http_client: reqwest::Client,
     state: Arc<State>,
 }
 
@@ -30,6 +32,10 @@ struct State {
     voice_sessions: Mutex<HashMap<(GuildId, UserId), Instant>>,
     /// Serialises starboard updates so a burst of reactions can't post a message twice.
     starboard_lock: tokio::sync::Mutex<()>,
+    responder_cooldowns: Mutex<HashMap<(serenity::ChannelId, String), Instant>>,
+    /// Serialises counting and word chain turns.
+    game_lock: tokio::sync::Mutex<()>,
+    pub music: crate::music::MusicState,
 }
 
 /// An active raid: a burst of joins was detected and protection is engaged.
@@ -57,6 +63,7 @@ impl Data {
     pub fn new(db: SqlitePool) -> Self {
         Self {
             db,
+            http_client: reqwest::Client::new(),
             state: Arc::default(),
         }
     }
@@ -234,5 +241,31 @@ impl Data {
 
     pub fn starboard_lock(&self) -> &tokio::sync::Mutex<()> {
         &self.state.starboard_lock
+    }
+
+    pub fn game_lock(&self) -> &tokio::sync::Mutex<()> {
+        &self.state.game_lock
+    }
+
+    pub fn music(&self) -> &crate::music::MusicState {
+        &self.state.music
+    }
+
+    /// Returns true (and starts a 10 second cooldown) if an auto-responder may fire here.
+    pub fn take_responder_cooldown(&self, channel: serenity::ChannelId, trigger: &str) -> bool {
+        let mut cooldowns = self.state.responder_cooldowns.lock().unwrap();
+        let now = Instant::now();
+        let key = (channel, trigger.to_string());
+        if cooldowns
+            .get(&key)
+            .is_some_and(|last| now.duration_since(*last) < Duration::from_secs(10))
+        {
+            return false;
+        }
+        if cooldowns.len() > 5_000 {
+            cooldowns.clear();
+        }
+        cooldowns.insert(key, now);
+        true
     }
 }

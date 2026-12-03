@@ -3,8 +3,10 @@
 
 pub mod appeals;
 pub mod giveaways;
+pub mod polls;
 pub mod rolepanels;
 pub mod tickets;
+pub mod verify;
 
 use poise::serenity_prelude as serenity;
 use serenity::{
@@ -66,6 +68,34 @@ pub async fn handle(ctx: &serenity::Context, data: &Data, interaction: &Interact
             }
             ["ap", "gw", giveaway] => {
                 giveaways::enter(ctx, data, press, number(giveaway)? as i64).await
+            }
+            ["ap", "verify"] => verify::verify(ctx, data, press).await,
+            ["ap", kind @ ("alt_kick" | "alt_ban" | "alt_ok"), user] => {
+                let action = kind.trim_start_matches("alt_");
+                verify::alt_action(
+                    ctx,
+                    data,
+                    press,
+                    serenity::UserId::new(number(user)?),
+                    action,
+                )
+                .await
+            }
+            ["ap", "poll", poll, option] => {
+                let option = option
+                    .parse::<i64>()
+                    .map_err(|_| user_error("That button is out of date."))?;
+                polls::vote(ctx, data, press, number(poll)? as i64, option).await
+            }
+            ["ap", "sg", suggestion, direction] => {
+                polls::suggestion_vote(
+                    ctx,
+                    data,
+                    press,
+                    number(suggestion)? as i64,
+                    *direction == "up",
+                )
+                .await
             }
             _ => Ok(()),
         }

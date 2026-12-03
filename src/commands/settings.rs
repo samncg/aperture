@@ -25,7 +25,9 @@ use crate::{ui, util};
         "dms",
         "appeals",
         "warnexpiry",
-        "voicepoints"
+        "voicepoints",
+        "birthdays",
+        "suggestions"
     ),
     subcommand_required
 )]
@@ -305,6 +307,67 @@ async fn voicepoints(
         )
     } else {
         "Voice channels no longer earn points.".to_string()
+    };
+    ui::send_private(ctx, ui::success(text)).await
+}
+
+/// Announce members' birthdays and give them a role for the day
+#[poise::command(slash_command, guild_only)]
+async fn birthdays(
+    ctx: Context<'_>,
+    #[description = "Where to announce birthdays. Leave empty to turn them off."]
+    #[channel_types("Text")]
+    channel: Option<GuildChannel>,
+    #[description = "Role members get on their birthday"] role: Option<
+        poise::serenity_prelude::Role,
+    >,
+) -> Result<(), Error> {
+    if let Some(role) = &role {
+        super::ensure_assignable(ctx, role).await?;
+    }
+    save_setting(
+        ctx,
+        Setting::BirthdayChannel(channel.as_ref().map(|c| c.id.sql())),
+    )
+    .await?;
+    save_setting(
+        ctx,
+        Setting::BirthdayRole(role.as_ref().map(|r| r.id.sql())),
+    )
+    .await?;
+    let text = match (channel, role) {
+        (None, _) => "Birthday announcements are off.".to_string(),
+        (Some(c), Some(r)) => format!(
+            "Birthdays will be announced in <#{}> at midnight UTC, and members get <@&{}> for the day. Members add theirs with `/birthday set`.",
+            c.id, r.id
+        ),
+        (Some(c), None) => format!(
+            "Birthdays will be announced in <#{}> at midnight UTC. Members add theirs with `/birthday set`.",
+            c.id
+        ),
+    };
+    ui::send_private(ctx, ui::success(text)).await
+}
+
+/// Choose where /suggest posts ideas
+#[poise::command(slash_command, guild_only)]
+async fn suggestions(
+    ctx: Context<'_>,
+    #[description = "Suggestions channel. Leave empty to turn /suggest off."]
+    #[channel_types("Text")]
+    channel: Option<GuildChannel>,
+) -> Result<(), Error> {
+    save_setting(
+        ctx,
+        Setting::SuggestionsChannel(channel.as_ref().map(|c| c.id.sql())),
+    )
+    .await?;
+    let text = match channel {
+        Some(c) => format!(
+            "`/suggest` now posts to <#{}> with voting buttons and a discussion thread. Respond with `/suggestion`.",
+            c.id
+        ),
+        None => "Suggestions are off.".to_string(),
     };
     ui::send_private(ctx, ui::success(text)).await
 }

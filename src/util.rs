@@ -152,6 +152,40 @@ pub fn parse_utc_datetime(input: &str) -> Option<i64> {
     Some(days * 86_400 + hour * 3600 + minute * 60)
 }
 
+/// The UTC calendar date (year, month, day) of a Unix time.
+pub fn utc_date(unix: i64) -> (i64, i64, i64) {
+    // Howard Hinnant's civil_from_days.
+    let z = unix.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    (year, month, day)
+}
+
+pub fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+pub const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,6 +203,14 @@ mod tests {
         assert_eq!(parse_duration("soon"), None);
         assert_eq!(parse_duration("0m"), None);
         assert_eq!(parse_duration("5 lightyears"), None);
+    }
+
+    #[test]
+    fn converts_dates() {
+        assert_eq!(utc_date(0), (1970, 1, 1));
+        assert_eq!(utc_date(1_796_169_600 + 66_600), (2026, 12, 2));
+        assert_eq!(utc_date(951_782_400), (2000, 2, 29));
+        assert!(is_leap_year(2000) && !is_leap_year(1900) && is_leap_year(2028));
     }
 
     #[test]

@@ -1,5 +1,7 @@
 mod audit;
 mod automod;
+pub mod autorespond;
+mod channelgames;
 mod logs;
 pub mod members;
 pub mod starboard;
@@ -33,6 +35,10 @@ pub async fn handle(
             }
             let removed = automod::check(ctx, data, new_message).await?;
             if !removed {
+                let game_turn = channelgames::on_message(ctx, data, new_message).await?;
+                if !game_turn {
+                    autorespond::on_message(ctx, data, new_message).await?;
+                }
                 levels::on_message(ctx, data, new_message).await?;
             }
         }
@@ -76,8 +82,8 @@ pub async fn handle(
         FullEvent::GuildCreate { guild, .. } => {
             voice::seed(ctx, data, guild);
         }
-        FullEvent::VoiceStateUpdate { new, .. } => {
-            voice::state_changed(ctx, data, new).await?;
+        FullEvent::VoiceStateUpdate { old, new } => {
+            voice::state_changed(ctx, data, old.as_ref(), new).await?;
         }
         FullEvent::ReactionAdd { add_reaction } => {
             starboard::reaction_changed(ctx, data, add_reaction).await?;

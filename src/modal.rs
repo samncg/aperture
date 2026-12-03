@@ -18,7 +18,7 @@ const FORM_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 pub struct Field {
     id: &'static str,
-    label: &'static str,
+    label: String,
     style: InputTextStyle,
     required: bool,
     max: u16,
@@ -27,10 +27,10 @@ pub struct Field {
 }
 
 impl Field {
-    pub fn short(id: &'static str, label: &'static str) -> Self {
+    pub fn short(id: &'static str, label: impl Into<String>) -> Self {
         Self {
             id,
-            label,
+            label: crate::ui::truncate(&label.into(), 45),
             style: InputTextStyle::Short,
             required: true,
             max: 256,
@@ -39,7 +39,7 @@ impl Field {
         }
     }
 
-    pub fn paragraph(id: &'static str, label: &'static str) -> Self {
+    pub fn paragraph(id: &'static str, label: impl Into<String>) -> Self {
         Self {
             style: InputTextStyle::Paragraph,
             max: 4000,

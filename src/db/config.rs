@@ -30,8 +30,32 @@ pub struct GuildConfig {
     pub starboard_threshold: i64,
     pub starboard_emoji: String,
     pub voice_points: bool,
+    pub verify_role: Option<i64>,
+    pub verify_question: bool,
+    pub verify_min_age_days: i64,
+    pub alt_age_days: i64,
+    pub birthday_channel: Option<i64>,
+    pub birthday_role: Option<i64>,
+    pub birthday_last_date: Option<String>,
+    pub suggestions_channel: Option<i64>,
+    pub tempvoice_hub: Option<i64>,
+    pub tempvoice_category: Option<i64>,
     #[sqlx(skip)]
     pub blocked_words: Vec<String>,
+    #[sqlx(skip)]
+    pub autoresponders: Vec<AutoResponder>,
+    /// Channels running counting or word chain.
+    #[sqlx(skip)]
+    pub game_channels: Vec<i64>,
+}
+
+/// A trigger the bot replies to automatically.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct AutoResponder {
+    pub trigger: String,
+    /// "contains", "exact" or "starts".
+    pub mode: String,
+    pub response: String,
 }
 
 pub const DEFAULT_WELCOME: &str = "Welcome to **{server}**, {user}. You're member #{membercount}.";
@@ -65,7 +89,19 @@ impl Default for GuildConfig {
             starboard_threshold: 3,
             starboard_emoji: "⭐".to_string(),
             voice_points: true,
+            verify_role: None,
+            verify_question: false,
+            verify_min_age_days: 0,
+            alt_age_days: 0,
+            birthday_channel: None,
+            birthday_role: None,
+            birthday_last_date: None,
+            suggestions_channel: None,
+            tempvoice_hub: None,
+            tempvoice_category: None,
             blocked_words: Vec::new(),
+            autoresponders: Vec::new(),
+            game_channels: Vec::new(),
         }
     }
 }
@@ -96,7 +132,9 @@ pub async fn load(pool: &SqlitePool, guild_id: GuildId) -> Result<GuildConfig, s
                 automod_max_mentions, welcome_channel, welcome_message, goodbye_channel,
                 goodbye_message, autorole, warn_expiry_days, raid_level, appeals_channel,
                 ticket_category, ticket_staff_role, ticket_log_channel, starboard_channel,
-                starboard_threshold, starboard_emoji, voice_points
+                starboard_threshold, starboard_emoji, voice_points, verify_role, verify_question,
+                verify_min_age_days, alt_age_days, birthday_channel, birthday_role,
+                birthday_last_date, suggestions_channel, tempvoice_hub, tempvoice_category
          FROM guild_config WHERE guild_id = ?",
     )
     .bind(guild_id.sql())
@@ -106,6 +144,19 @@ pub async fn load(pool: &SqlitePool, guild_id: GuildId) -> Result<GuildConfig, s
 
     config.blocked_words =
         sqlx::query_scalar("SELECT word FROM blocked_words WHERE guild_id = ? ORDER BY word")
+            .bind(guild_id.sql())
+            .fetch_all(pool)
+            .await?;
+
+    config.autoresponders = sqlx::query_as(
+        "SELECT trigger, mode, response FROM autoresponders WHERE guild_id = ? ORDER BY trigger",
+    )
+    .bind(guild_id.sql())
+    .fetch_all(pool)
+    .await?;
+
+    config.game_channels =
+        sqlx::query_scalar("SELECT channel_id FROM channel_games WHERE guild_id = ?")
             .bind(guild_id.sql())
             .fetch_all(pool)
             .await?;
@@ -171,6 +222,16 @@ settings! {
     StarboardThreshold(i64) => "starboard_threshold",
     StarboardEmoji(String) => "starboard_emoji",
     VoicePoints(bool) => "voice_points",
+    VerifyRole(Option<i64>) => "verify_role",
+    VerifyQuestion(bool) => "verify_question",
+    VerifyMinAgeDays(i64) => "verify_min_age_days",
+    AltAgeDays(i64) => "alt_age_days",
+    BirthdayChannel(Option<i64>) => "birthday_channel",
+    BirthdayRole(Option<i64>) => "birthday_role",
+    BirthdayLastDate(Option<String>) => "birthday_last_date",
+    SuggestionsChannel(Option<i64>) => "suggestions_channel",
+    TempvoiceHub(Option<i64>) => "tempvoice_hub",
+    TempvoiceCategory(Option<i64>) => "tempvoice_category",
 }
 
 /// Returns false if the word was already blocked.
@@ -201,4 +262,43 @@ pub async fn remove_blocked_word(
         .execute(pool)
         .await?;
     Ok(result.rows_affected() > 0)
+}
+
+/// Adds or replaces an auto-responder.
+pub async fn set_autoresponder(
+    pool: &SqlitePool,
+    guild_id: GuildId,
+    responder: &AutoResponder,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO autoresponders (guild_id, trigger, mode, response) VALUES (?, ?, ?, ?)
+         ON CONFLICT (guild_id, trigger) DO UPDATE SET mode = excluded.mode, response = excluded.response",
+    )
+    .bind(guild_id.sql())
+    .bind(&responder.trigger)
+    .bind(&responder.mode)
+    .bind(&responder.response)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn remove_autoresponder(
+    pool: &SqlitePool,
+    guild_id: GuildId,
+    trigger: &str,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query("DELETE FROM autoresponders WHERE guild_id = ? AND trigger = ?")
+        .bind(guild_id.sql())
+        .bind(trigger.trim())
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// Every server that has birthdays turned on, for the daily check.
+pub async fn birthday_guilds(pool: &SqlitePool) -> Result<Vec<i64>, sqlx::Error> {
+    sqlx::query_scalar("SELECT guild_id FROM guild_config WHERE birthday_channel IS NOT NULL")
+        .fetch_all(pool)
+        .await
 }

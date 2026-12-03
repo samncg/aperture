@@ -9,7 +9,10 @@ use crate::error::bail;
 use crate::paginate::{pages_from_lines, paginate};
 use crate::{ui, util};
 
-async fn autocomplete_item(ctx: Context<'_>, partial: &str) -> CreateAutocompleteResponse {
+pub(super) async fn autocomplete_item(
+    ctx: Context<'_>,
+    partial: &str,
+) -> CreateAutocompleteResponse {
     let items = match ctx.guild_id() {
         Some(guild_id) => shop::search(&ctx.data().db, guild_id, partial)
             .await
@@ -310,7 +313,10 @@ fn effect_summary(item: &shop::Item) -> Option<String> {
     }
 }
 
-async fn autocomplete_owned(ctx: Context<'_>, partial: &str) -> CreateAutocompleteResponse {
+pub(super) async fn autocomplete_owned(
+    ctx: Context<'_>,
+    partial: &str,
+) -> CreateAutocompleteResponse {
     let items = match ctx.guild_id() {
         Some(guild_id) => {
             shop::search_inventory(&ctx.data().db, guild_id, ctx.author().id, partial)

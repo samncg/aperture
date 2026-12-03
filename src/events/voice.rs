@@ -2,10 +2,14 @@
 //! in voice (not deafened, not in the AFK channel).
 
 use poise::serenity_prelude as serenity;
-use serenity::{GuildId, UserId, VoiceState};
+use serenity::{
+    ChannelId, ChannelType, CreateChannel, GuildId, PermissionOverwrite, PermissionOverwriteType,
+    Permissions, UserId, VoiceState,
+};
 use tracing::warn;
 
 use crate::data::{Data, Error};
+use crate::db::{self, server};
 use crate::levels::{self, VOICE_POINTS_PER_MINUTE};
 
 fn eligible(ctx: &serenity::Context, state: &VoiceState) -> bool {
@@ -29,17 +33,98 @@ fn eligible(ctx: &serenity::Context, state: &VoiceState) -> bool {
 pub async fn state_changed(
     ctx: &serenity::Context,
     data: &Data,
+    old: Option<&VoiceState>,
     new: &VoiceState,
 ) -> Result<(), Error> {
     let Some(guild_id) = new.guild_id else {
         return Ok(());
     };
+    temp_voice(ctx, data, guild_id, old, new).await?;
+    crate::music::voice_changed(ctx, data, guild_id).await;
+
     if eligible(ctx, new) {
         data.start_voice(guild_id, new.user_id);
         return Ok(());
     }
     let minutes = data.end_voice(guild_id, new.user_id);
     credit(ctx, data, guild_id, new.user_id, minutes).await
+}
+
+/// Members in a voice channel, from the cache.
+pub fn occupants(ctx: &serenity::Context, guild_id: GuildId, channel: ChannelId) -> Vec<UserId> {
+    ctx.cache
+        .guild(guild_id)
+        .map(|g| {
+            g.voice_states
+                .values()
+                .filter(|s| s.channel_id == Some(channel))
+                .map(|s| s.user_id)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Temporary voice rooms: joining the hub creates a room; empty rooms are deleted.
+async fn temp_voice(
+    ctx: &serenity::Context,
+    data: &Data,
+    guild_id: GuildId,
+    old: Option<&VoiceState>,
+    new: &VoiceState,
+) -> Result<(), Error> {
+    // Clean up the room they left, if it's now empty.
+    if let Some(left) = old.and_then(|o| o.channel_id)
+        && Some(left) != new.channel_id
+        && server::temp_voice_owner(&data.db, left).await?.is_some()
+        && occupants(ctx, guild_id, left).is_empty()
+    {
+        let _ = left.delete(&ctx.http).await;
+        server::remove_temp_voice(&data.db, left).await?;
+    }
+
+    let config = data.config(guild_id).await?;
+    let Some(hub) = config.tempvoice_hub.map(db::channel_id) else {
+        return Ok(());
+    };
+    if new.channel_id != Some(hub) {
+        return Ok(());
+    }
+    let name = new
+        .member
+        .as_ref()
+        .map(|m| m.display_name().to_string())
+        .unwrap_or_else(|| "Voice".to_string());
+    let owner = PermissionOverwrite {
+        allow: Permissions::MANAGE_CHANNELS
+            | Permissions::MOVE_MEMBERS
+            | Permissions::CONNECT
+            | Permissions::SPEAK,
+        deny: Permissions::empty(),
+        kind: PermissionOverwriteType::Member(new.user_id),
+    };
+    let mut builder = CreateChannel::new(crate::ui::truncate(&format!("{name}'s room"), 90))
+        .kind(ChannelType::Voice)
+        .permissions(vec![owner]);
+    if let Some(category) = config.tempvoice_category.map(db::channel_id) {
+        builder = builder.category(category);
+    }
+    let room = match guild_id.create_channel(&ctx.http, builder).await {
+        Ok(room) => room,
+        Err(e) => {
+            warn!("Couldn't create a temporary voice room in {guild_id}: {e}");
+            return Ok(());
+        }
+    };
+    server::add_temp_voice(&data.db, guild_id, room.id, new.user_id).await?;
+    if guild_id
+        .move_member(&ctx.http, new.user_id, room.id)
+        .await
+        .is_err()
+    {
+        let _ = room.id.delete(&ctx.http).await;
+        server::remove_temp_voice(&data.db, room.id).await?;
+    }
+    Ok(())
 }
 
 /// Starts sessions for everyone already in voice when a server loads, so

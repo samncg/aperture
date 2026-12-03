@@ -343,3 +343,23 @@ pub async fn set_appeal_status(
     .await?;
     Ok(())
 }
+
+// --- Moderator stats ------------------------------------------------------
+
+/// Action counts per moderator since `since`, as (moderator_id, action, count).
+pub async fn moderator_stats(
+    pool: &SqlitePool,
+    guild_id: GuildId,
+    since: i64,
+) -> Result<Vec<(i64, String, i64)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT moderator_id, action, COUNT(*) FROM cases
+         WHERE guild_id = ? AND created_at > ?
+         GROUP BY moderator_id, action
+         ORDER BY moderator_id",
+    )
+    .bind(guild_id.sql())
+    .bind(since)
+    .fetch_all(pool)
+    .await
+}

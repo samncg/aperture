@@ -1,11 +1,13 @@
-use poise::serenity_prelude::{Role, User};
+use poise::serenity_prelude as serenity;
+use serenity::{Role, User};
 
 use super::{ensure_assignable, guild_id};
+use crate::card::{self, RankCard};
 use crate::data::{Context, Error};
 use crate::db::{self, members::Board};
 use crate::error::bail;
 use crate::levels::{self, level_for_points, progress};
-use crate::ui;
+use crate::{ui, util};
 
 /// See your level and activity points, or someone else's
 #[poise::command(slash_command, guild_only, category = "Levels")]
@@ -26,20 +28,26 @@ pub async fn rank(
         return ui::send(ctx, ui::profile(user).description(text)).await;
     }
 
+    ctx.defer().await?;
     let (level, into, span) = progress(row.points);
     let position = db::members::rank(&ctx.data().db, guild_id, user.id, Board::Points).await?;
-    let embed = ui::profile(user)
-        .description(format!(
-            "**Level {level}** · Rank #{position}\n{}  {} / {}",
-            ui::progress_bar(into, span, 12),
-            ui::num(into),
-            ui::num(span)
-        ))
-        .footer(ui::footer(format!(
-            "{} points in total",
-            ui::num(row.points)
-        )));
-    ui::send(ctx, embed).await
+    let card = RankCard {
+        user: user.clone(),
+        avatar_png: card::fetch_avatar(&ctx.data().http_client, user).await,
+        level,
+        rank: position,
+        into_level: into,
+        level_span: span,
+        total_points: row.points,
+        boosted: row.boost_until.is_some_and(|until| until > util::now()),
+    };
+    let png = tokio::task::spawn_blocking(move || card::render(&card)).await??;
+    ctx.send(
+        poise::CreateReply::default()
+            .attachment(serenity::CreateAttachment::bytes(png, "rank.png")),
+    )
+    .await?;
+    Ok(())
 }
 
 /// Adjust members' activity points

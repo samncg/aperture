@@ -13,6 +13,8 @@ pub struct Member {
     pub bank: i64,
     pub last_interest: Option<i64>,
     pub boost_until: Option<i64>,
+    pub job: Option<String>,
+    pub shifts: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,7 +30,7 @@ pub async fn get(
 ) -> Result<Member, sqlx::Error> {
     Ok(sqlx::query_as(
         "SELECT balance, points, daily_streak, last_daily, last_work, bank, last_interest,
-                boost_until
+                boost_until, job, shifts
          FROM members WHERE guild_id = ? AND user_id = ?",
     )
     .bind(guild_id.sql())
@@ -165,7 +167,7 @@ pub async fn claim_work(
 ) -> Result<Option<i64>, sqlx::Error> {
     ensure(pool, guild_id, user_id).await?;
     sqlx::query_scalar(
-        "UPDATE members SET balance = balance + ?, last_work = ?
+        "UPDATE members SET balance = balance + ?, last_work = ?, shifts = shifts + 1
          WHERE guild_id = ? AND user_id = ? AND last_work IS ?
          RETURNING balance",
     )
@@ -403,4 +405,28 @@ pub async fn extend_boost(
     .bind(user_id.sql())
     .fetch_one(pool)
     .await
+}
+
+pub async fn set_job(
+    pool: &SqlitePool,
+    guild_id: GuildId,
+    user_id: UserId,
+    job: &str,
+) -> Result<(), sqlx::Error> {
+    ensure(pool, guild_id, user_id).await?;
+    sqlx::query("UPDATE members SET job = ? WHERE guild_id = ? AND user_id = ?")
+        .bind(job)
+        .bind(guild_id.sql())
+        .bind(user_id.sql())
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Sum of every member's wallet and bank, for server stats.
+pub async fn total_coins(pool: &SqlitePool, guild_id: GuildId) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar("SELECT COALESCE(SUM(balance + bank), 0) FROM members WHERE guild_id = ?")
+        .bind(guild_id.sql())
+        .fetch_one(pool)
+        .await
 }

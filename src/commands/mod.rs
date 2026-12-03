@@ -3,17 +3,25 @@ mod cases;
 mod community;
 mod context;
 mod economy;
+mod fun;
 mod games;
 mod general;
 mod giveaways;
+mod jobs;
 mod levels;
 mod moderation;
+mod music;
 mod protection;
 mod rolepanels;
+mod server;
 mod settings;
 mod shop;
+mod staff;
 mod tickets;
+mod trade;
 mod utility;
+
+pub use server::stat_value;
 
 use poise::serenity_prelude as serenity;
 use serenity::{
@@ -26,7 +34,7 @@ use crate::error::{bail, user_error};
 use crate::util;
 
 /// The order categories appear in /help.
-pub const CATEGORIES: [&str; 12] = [
+pub const CATEGORIES: [&str; 13] = [
     "General",
     "Moderation",
     "Cases",
@@ -37,6 +45,7 @@ pub const CATEGORIES: [&str; 12] = [
     "Shop",
     "Levels",
     "Community",
+    "Music",
     "Utility",
     "Settings",
 ];
@@ -63,6 +72,8 @@ pub fn all() -> Vec<poise::Command<Data, Error>> {
         moderation::unlock(),
         context::warn_author(),
         context::delete_and_warn(),
+        staff::modstats(),
+        staff::mass(),
         // Cases
         cases::case(),
         cases::history(),
@@ -74,6 +85,8 @@ pub fn all() -> Vec<poise::Command<Data, Error>> {
         // Automod and protection
         automod::automod(),
         protection::raid(),
+        protection::verification(),
+        protection::altcheck(),
         // Economy and games
         economy::balance(),
         economy::deposit(),
@@ -83,10 +96,13 @@ pub fn all() -> Vec<poise::Command<Data, Error>> {
         economy::pay(),
         economy::leaderboard(),
         economy::eco(),
+        jobs::job(),
+        trade::trade(),
         games::coinflip(),
         games::dice(),
         games::slots(),
         games::blackjack(),
+        fun::gamechannel(),
         // Shop
         shop::shop(),
         shop::buy(),
@@ -106,12 +122,33 @@ pub fn all() -> Vec<poise::Command<Data, Error>> {
         giveaways::giveaway(),
         tickets::tickets(),
         tickets::ticket(),
+        fun::birthday(),
+        fun::poll(),
+        fun::suggest(),
+        fun::suggestion(),
+        // Music
+        music::play(),
+        music::skip(),
+        music::stop(),
+        music::pause(),
+        music::resume(),
+        music::nowplaying(),
+        music::queue(),
+        music::volume(),
+        music::loop_track(),
+        music::shuffle(),
+        music::unqueue(),
         // Utility
         utility::remind(),
         utility::reminders(),
         utility::announce(),
         utility::message(),
         utility::countdown(),
+        server::autoresponder(),
+        server::schedule(),
+        server::tempvoice(),
+        server::room(),
+        server::serverstats(),
         // Settings
         settings::config(),
         settings::escalation(),

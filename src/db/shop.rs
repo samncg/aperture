@@ -260,3 +260,112 @@ pub async fn search_inventory(
     .fetch_all(pool)
     .await
 }
+
+/// One side of a trade: coins and optionally a quantity of one item.
+#[derive(Debug, Clone, Default)]
+pub struct Offer {
+    pub coins: i64,
+    pub item: Option<(i64, i64)>,
+}
+
+pub enum TradeResult {
+    Done,
+    /// Which side couldn't cover their offer.
+    Short(UserId),
+}
+
+async fn take_offer(
+    tx: &mut sqlx::SqliteConnection,
+    guild_id: GuildId,
+    user_id: UserId,
+    offer: &Offer,
+) -> Result<bool, sqlx::Error> {
+    if offer.coins > 0 {
+        let paid = sqlx::query(
+            "UPDATE members SET balance = balance - ?
+             WHERE guild_id = ? AND user_id = ? AND balance >= ?",
+        )
+        .bind(offer.coins)
+        .bind(guild_id.sql())
+        .bind(user_id.sql())
+        .bind(offer.coins)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            > 0;
+        if !paid {
+            return Ok(false);
+        }
+    }
+    if let Some((item_id, quantity)) = offer.item {
+        let taken = sqlx::query(
+            "UPDATE inventory SET quantity = quantity - ?
+             WHERE guild_id = ? AND user_id = ? AND item_id = ? AND quantity >= ?",
+        )
+        .bind(quantity)
+        .bind(guild_id.sql())
+        .bind(user_id.sql())
+        .bind(item_id)
+        .bind(quantity)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            > 0;
+        if !taken {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+async fn give_offer(
+    tx: &mut sqlx::SqliteConnection,
+    guild_id: GuildId,
+    user_id: UserId,
+    offer: &Offer,
+) -> Result<(), sqlx::Error> {
+    if offer.coins > 0 {
+        sqlx::query(
+            "INSERT INTO members (guild_id, user_id, balance) VALUES (?, ?, ?)
+             ON CONFLICT (guild_id, user_id) DO UPDATE SET balance = balance + excluded.balance",
+        )
+        .bind(guild_id.sql())
+        .bind(user_id.sql())
+        .bind(offer.coins)
+        .execute(&mut *tx)
+        .await?;
+    }
+    if let Some((item_id, quantity)) = offer.item {
+        sqlx::query(
+            "INSERT INTO inventory (guild_id, user_id, item_id, quantity) VALUES (?, ?, ?, ?)
+             ON CONFLICT (guild_id, user_id, item_id) DO UPDATE SET quantity = quantity + excluded.quantity",
+        )
+        .bind(guild_id.sql())
+        .bind(user_id.sql())
+        .bind(item_id)
+        .bind(quantity)
+        .execute(&mut *tx)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Swaps two offers in one transaction: either both sides go through or neither does.
+pub async fn trade(
+    pool: &SqlitePool,
+    guild_id: GuildId,
+    (a, a_offer): (UserId, &Offer),
+    (b, b_offer): (UserId, &Offer),
+) -> Result<TradeResult, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    if !take_offer(&mut tx, guild_id, a, a_offer).await? {
+        return Ok(TradeResult::Short(a));
+    }
+    if !take_offer(&mut tx, guild_id, b, b_offer).await? {
+        return Ok(TradeResult::Short(b));
+    }
+    give_offer(&mut tx, guild_id, b, a_offer).await?;
+    give_offer(&mut tx, guild_id, a, b_offer).await?;
+    tx.commit().await?;
+    Ok(TradeResult::Done)
+}
