@@ -55,9 +55,9 @@ pub enum Hand {
 }
 
 impl Hand {
-    const ALL: [Hand; 3] = [Hand::Rock, Hand::Paper, Hand::Scissors];
+    pub(super) const ALL: [Hand; 3] = [Hand::Rock, Hand::Paper, Hand::Scissors];
 
-    fn emoji(self) -> &'static str {
+    pub(super) fn emoji(self) -> &'static str {
         match self {
             Hand::Rock => "🪨",
             Hand::Paper => "📄",
@@ -65,7 +65,7 @@ impl Hand {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Hand::Rock => "rock",
             Hand::Paper => "paper",
@@ -73,7 +73,7 @@ impl Hand {
         }
     }
 
-    fn beats(self, other: Hand) -> bool {
+    pub(super) fn beats(self, other: Hand) -> bool {
         matches!(
             (self, other),
             (Hand::Rock, Hand::Scissors)

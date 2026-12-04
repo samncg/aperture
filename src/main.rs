@@ -10,6 +10,7 @@ mod modal;
 mod moderation;
 mod music;
 mod paginate;
+mod rpg;
 mod tasks;
 mod template;
 mod ui;

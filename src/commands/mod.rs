@@ -2,6 +2,7 @@ mod automod;
 mod cases;
 mod community;
 mod context;
+mod duel;
 mod economy;
 mod fun;
 mod games;
@@ -15,6 +16,7 @@ mod party;
 mod presence;
 mod protection;
 mod rolepanels;
+mod rpg;
 mod server;
 mod settings;
 mod setup;
@@ -37,7 +39,7 @@ use crate::error::{bail, user_error};
 use crate::util;
 
 /// The order categories appear in /help.
-pub const CATEGORIES: [&str; 14] = [
+pub const CATEGORIES: [&str; 15] = [
     "General",
     "Moderation",
     "Cases",
@@ -45,6 +47,7 @@ pub const CATEGORIES: [&str; 14] = [
     "Protection",
     "Economy",
     "Games",
+    "RPG",
     "Fun",
     "Shop",
     "Levels",
@@ -107,7 +110,10 @@ pub fn all() -> Vec<poise::Command<Data, Error>> {
         games::dice(),
         games::slots(),
         games::blackjack(),
+        duel::duel(),
         fun::gamechannel(),
+        // RPG
+        rpg::rpg(),
         // Fun
         party::eight_ball(),
         party::rps(),

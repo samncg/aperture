@@ -773,3 +773,134 @@ async fn member_log_and_levelup_settings() {
         Some("GG {user}, level {level}!")
     );
 }
+
+#[tokio::test]
+async fn duel_records() {
+    use duels::Outcome;
+    let pool = test_pool().await;
+    duels::record(&pool, G, A, "tictactoe", Outcome::Win)
+        .await
+        .unwrap();
+    duels::record(&pool, G, A, "tictactoe", Outcome::Win)
+        .await
+        .unwrap();
+    duels::record(&pool, G, A, "tictactoe", Outcome::Draw)
+        .await
+        .unwrap();
+    duels::record(&pool, G, A, "connect4", Outcome::Loss)
+        .await
+        .unwrap();
+    duels::record(&pool, G, B, "connect4", Outcome::Win)
+        .await
+        .unwrap();
+
+    let records = duels::records(&pool, G, A).await.unwrap();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].game, "connect4");
+    assert_eq!((records[0].wins, records[0].losses), (0, 1));
+    assert_eq!(records[1].game, "tictactoe");
+    assert_eq!(
+        (records[1].wins, records[1].losses, records[1].draws),
+        (2, 0, 1)
+    );
+    assert!(
+        duels::records(&pool, GuildId::new(2), A)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn rpg_characters_and_items() {
+    let pool = test_pool().await;
+    assert!(rpg::get(&pool, G, A).await.unwrap().is_none());
+    assert!(
+        rpg::create(&pool, G, A, "warrior", 140, 12, 1000, &[("potion", 3)])
+            .await
+            .unwrap()
+    );
+    assert!(
+        !rpg::create(&pool, G, A, "mage", 100, 12, 1000, &[("potion", 3)])
+            .await
+            .unwrap()
+    );
+    let mut c = rpg::get(&pool, G, A).await.unwrap().unwrap();
+    assert_eq!(
+        (c.class.as_str(), c.level, c.hp, c.zone),
+        ("warrior", 1, 140, 0)
+    );
+    assert_eq!(rpg::count(&pool, G, A, "potion").await.unwrap(), 3);
+
+    c.level = 4;
+    c.xp = 55;
+    c.weapon = Some("rusty_blade".into());
+    c.quest_target = Some("rat".into());
+    c.quest_goal = 4;
+    rpg::save(&pool, G, A, &c).await.unwrap();
+    assert_eq!(rpg::get(&pool, G, A).await.unwrap().unwrap(), c);
+
+    // Taking items: partial, exact (removes the row), and too many.
+    assert!(rpg::take_item(&pool, G, A, "potion", 1).await.unwrap());
+    assert!(!rpg::take_item(&pool, G, A, "potion", 5).await.unwrap());
+    assert!(rpg::take_item(&pool, G, A, "potion", 2).await.unwrap());
+    assert_eq!(rpg::count(&pool, G, A, "potion").await.unwrap(), 0);
+    assert!(rpg::items(&pool, G, A).await.unwrap().is_empty());
+
+    // Swapping gear moves the old piece back into the bag.
+    rpg::add_item(&pool, G, A, "iron_sword", 1).await.unwrap();
+    assert!(
+        !rpg::swap_gear(&pool, G, A, "steel_saber", Some("rusty_blade"))
+            .await
+            .unwrap()
+    );
+    assert!(
+        rpg::swap_gear(&pool, G, A, "iron_sword", Some("rusty_blade"))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        rpg::items(&pool, G, A).await.unwrap(),
+        vec![("rusty_blade".to_string(), 1)]
+    );
+
+    // Buying needs the coins; selling pays them back.
+    assert!(
+        rpg::buy(&pool, G, A, "potion", 2, 80)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    members::add_balance(&pool, G, A, 100).await.unwrap();
+    assert_eq!(
+        rpg::buy(&pool, G, A, "potion", 2, 80).await.unwrap(),
+        Some(20)
+    );
+    assert_eq!(rpg::count(&pool, G, A, "potion").await.unwrap(), 2);
+    assert!(
+        rpg::sell(&pool, G, A, "potion", 3, 30)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        rpg::sell(&pool, G, A, "potion", 2, 20).await.unwrap(),
+        Some(40)
+    );
+    assert_eq!(members::get(&pool, G, A).await.unwrap().balance, 40);
+
+    // The leaderboard sorts by level, then XP.
+    assert!(
+        rpg::create(&pool, G, B, "rogue", 120, 12, 2000, &[])
+            .await
+            .unwrap()
+    );
+    let top = rpg::top(&pool, G, 10).await.unwrap();
+    assert_eq!(top[0].0, A.get() as i64);
+    assert_eq!(top[1], (B.get() as i64, "rogue".to_string(), 1, 0));
+
+    // Retiring deletes the character and its bag.
+    assert!(rpg::delete(&pool, G, A).await.unwrap());
+    assert!(!rpg::delete(&pool, G, A).await.unwrap());
+    assert!(rpg::items(&pool, G, A).await.unwrap().is_empty());
+}

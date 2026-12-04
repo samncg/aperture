@@ -1,10 +1,12 @@
 pub mod community;
 pub mod config;
+pub mod duels;
 pub mod engagement;
 pub mod levels;
 pub mod members;
 pub mod moderation;
 pub mod presence;
+pub mod rpg;
 pub mod server;
 pub mod shop;
 pub mod utility;

@@ -54,6 +54,9 @@ struct State {
     ticket_lock: tokio::sync::Mutex<()>,
     /// Ticket channels being closed right now, so a double click can't close twice.
     closing_tickets: Mutex<HashSet<ChannelId>>,
+    /// RPG characters in a fight right now, so nobody can fight twice at once
+    /// or change gear mid-fight.
+    rpg_busy: Mutex<HashSet<(GuildId, UserId)>>,
 }
 
 /// An active raid: a burst of joins was detected and protection is engaged.
@@ -289,6 +292,31 @@ impl Data {
             .lock()
             .unwrap()
             .remove(&channel_id);
+    }
+
+    /// Marks a character as busy. Returns false if they already were.
+    pub fn rpg_claim(&self, guild_id: GuildId, user_id: UserId) -> bool {
+        self.state
+            .rpg_busy
+            .lock()
+            .unwrap()
+            .insert((guild_id, user_id))
+    }
+
+    pub fn rpg_release(&self, guild_id: GuildId, user_id: UserId) {
+        self.state
+            .rpg_busy
+            .lock()
+            .unwrap()
+            .remove(&(guild_id, user_id));
+    }
+
+    pub fn rpg_is_busy(&self, guild_id: GuildId, user_id: UserId) -> bool {
+        self.state
+            .rpg_busy
+            .lock()
+            .unwrap()
+            .contains(&(guild_id, user_id))
     }
 
     pub fn music(&self) -> &crate::music::MusicState {

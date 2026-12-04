@@ -8,7 +8,7 @@
 <h1 align="center">Aperture</h1>
 
 <p align="center">
-  <b>One Discord bot for moderation, protection, tickets, economy, levels, music and community tools.</b>
+  <b>One Discord bot for moderation, protection, tickets, economy, games, an RPG, levels, music and community tools.</b>
 </p>
 
 <p align="center">
@@ -116,11 +116,17 @@ A mod log for cases, automod and raids, a message log for edits and deletions, a
 **🎫 Tickets**
 A button opens a private staff channel that staff can claim. Closed tickets send a transcript to the log channel and to the member.
 
+**⚔️ Duels with friends**
+Tic-tac-toe, Connect Four, best-of rock paper scissors and a quick-draw reaction duel, played with buttons, for fun or for coins. Win records are kept, and Aperture takes you on at tic-tac-toe and Connect Four.
+
 </td>
 <td width="50%" valign="top">
 
 **💰 Economy and games**
 Wallet and bank with interest, daily streaks, jobs, trading, coinflip, dice, slots, blackjack and rock paper scissors.
+
+**🗺️ RPG adventure**
+Pick a Warrior, Mage, Rogue or Cleric and level up over weeks: explore six zones, fight turn by turn, collect loot and gear, take daily quests and raid bosses with up to four friends.
 
 **🛒 Shop**
 Role rewards, points boosts and lootboxes, with optional limited stock.
@@ -198,6 +204,29 @@ Welcomes, role panels, giveaways, polls, suggestions, starboard, birthdays, coun
 - `/blackjack` is played with buttons: Hit, Stand and Double. Blackjack pays 3:2.
 - `/rps` plays rock paper scissors against the bot, with an optional bet.
 - `/gamechannel` turns a channel into **counting** or **word chain**. A wrong turn resets the run, and the best run is remembered.
+
+**Duels** (challenge a member; they accept or decline with buttons)
+- `/duel tictactoe` and `/duel connect4` are played on button boards. Pick Aperture as the opponent to play against the bot, which is good but not perfect.
+- `/duel rps` is rock paper scissors over one round, best of 3 or best of 5. Picks stay secret until both players have chosen.
+- `/duel quickdraw` waits a random few seconds, then shows **DRAW!**. The first to press wins, and pressing early loses.
+- Add `bet:` to play for coins. Both players put in the stake when the challenge is accepted, and the winner takes it all.
+- Each move has 90 seconds. Running out of time, or pressing **Resign**, hands the win to the other player.
+- `/duel stats` shows a member's wins, losses and draws in each game.
+
+**RPG**
+- `/rpg start` creates your character. Each class has its own strengths and a skill:
+  - 🛡️ **Warrior** is the toughest. **Shield Bash** stuns the enemy for a turn.
+  - 🔮 **Mage** is fragile but hits hardest. **Fireball** ignores defense.
+  - 🗡️ **Rogue** lands frequent critical hits. **Backstab** always crits.
+  - ✨ **Cleric** is steady. **Mend** heals, and in a boss fight it heals the whole party.
+- `/rpg explore` costs 1 ⚡ stamina and turns up a monster, treasure, supplies, a trap or a healing shrine. Fights are turn by turn with buttons: Attack, your skill, a potion, or Flee.
+- Stamina refills by 1 every 5 minutes, up to 12, and health refills over time between adventures. Being knocked out sends you back to camp with some health and a little less XP.
+- Monsters drop loot to sell, and each level makes you stronger, up to level 50.
+- `/rpg boss` opens a lobby where up to four friends can join. Every hero picks a move each round, the boss gets tougher with each hero, and beating it unlocks the next zone for everyone in the party, with a chance of rare gear.
+- Six zones from the 🌾 Sunlit Meadow to 🌌 The Abyss. `/rpg travel` moves between zones you've unlocked.
+- `/rpg quest` gives a new daily quest with bonus XP and coins.
+- `/rpg shop`, `/rpg buy` and `/rpg sell` trade with your server coins. `/rpg inventory`, `/rpg equip` and `/rpg use` manage your bag.
+- `/rpg profile` shows any member's character, and `/rpg top` ranks the server's adventurers.
 
 **Fun**
 - `/8ball` answers yes-or-no questions.
@@ -393,6 +422,31 @@ Join a voice channel first, then:
 /roll dice:4d8+2
 /choose options:Minecraft | Valorant | Among Us
 ```
+
+### Playing with friends
+
+```
+/duel tictactoe opponent:@Alex
+/duel connect4 opponent:@Aperture
+/duel rps opponent:@Sam rounds:Best of 5 bet:200
+/duel quickdraw opponent:@Alex bet:100
+/duel stats member:@Alex
+```
+
+### Going on an adventure
+
+```
+/rpg start class:Mage
+/rpg explore
+/rpg quest
+/rpg sell item:All loot
+/rpg buy item:Iron Sword
+/rpg equip item:Iron Sword
+/rpg boss
+/rpg travel zone:Whispering Woods
+```
+
+Health and stamina refill while you're away, so a few adventures a day go a long way. Bring friends to `/rpg boss`: the boss scales with the party, but a Cleric's Mend and a Warrior's Shield Bash make a big difference.
 
 ### Saved messages that post on a schedule
 
@@ -595,6 +649,7 @@ src/
   modal.rs             pop-up forms
   moderation.rs        the action engine: perform, record case, DM, log, escalate
   levels.rs            points, level curve, level-up rewards
+  rpg.rs               RPG rules: classes, zones, monsters, items, combat and progression
   paginate.rs          button-driven pages for long lists
   tasks.rs             scheduler: temp bans, reminders, giveaways, polls, schedules,
                        birthdays, countdowns, stats channels, voice and music idle
