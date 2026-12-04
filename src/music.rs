@@ -28,7 +28,8 @@ const IDLE_LEAVE: Duration = Duration::from_secs(3 * 60);
 /// The yt-dlp program: `YTDLP_PATH` from the environment, or `yt-dlp` on PATH.
 pub fn ytdlp() -> &'static str {
     static PROGRAM: OnceLock<String> = OnceLock::new();
-    PROGRAM.get_or_init(|| std::env::var("YTDLP_PATH").unwrap_or_else(|_| "yt-dlp".to_string()))
+    PROGRAM
+        .get_or_init(|| crate::util::env_var("YTDLP_PATH").unwrap_or_else(|| "yt-dlp".to_string()))
 }
 
 /// What the queue knows about a track before and while it plays.
@@ -443,12 +444,8 @@ mod spotify {
     }
 
     fn credentials() -> Option<(String, String)> {
-        let id = std::env::var("SPOTIFY_CLIENT_ID")
-            .ok()
-            .filter(|v| !v.is_empty())?;
-        let secret = std::env::var("SPOTIFY_CLIENT_SECRET")
-            .ok()
-            .filter(|v| !v.is_empty())?;
+        let id = crate::util::env_var("SPOTIFY_CLIENT_ID")?;
+        let secret = crate::util::env_var("SPOTIFY_CLIENT_SECRET")?;
         Some((id, secret))
     }
 

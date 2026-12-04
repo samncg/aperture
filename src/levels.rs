@@ -112,8 +112,24 @@ pub async fn award(
         return Ok(());
     };
 
+    let headline = match &config.levelup_message {
+        Some(custom) => {
+            let (server, member_count) = ctx
+                .cache
+                .guild(guild_id)
+                .map(|g| (g.name.clone(), g.member_count))
+                .unwrap_or_default();
+            let vars = crate::template::Vars {
+                user: Some(user),
+                server: &server,
+                member_count,
+            };
+            crate::template::render(&custom.replace("{level}", &after.to_string()), &vars)
+        }
+        None => format!("Reached **level {after}**"),
+    };
     let mut lines = vec![
-        format!("Reached **level {after}**"),
+        headline,
         format!("+{}", ui::money(reward, &config.currency_name)),
     ];
     if !granted.is_empty() {

@@ -3,13 +3,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use poise::serenity_prelude as serenity;
-use serenity::{GuildId, MessageId, UserId};
+use serenity::{ChannelId, GuildId, MessageId, UserId};
 use sqlx::SqlitePool;
 
 use crate::db::{self, GuildConfig};
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Context<'a> = poise::Context<'a, Data, Error>;
+
+/// The words members follow in one server: (member, word).
+pub type Highlights = Arc<Vec<(UserId, String)>>;
 
 /// Shared state available to every command and event. Cheap to clone.
 #[derive(Clone)]
@@ -36,6 +39,17 @@ struct State {
     /// Serialises counting and word chain turns.
     game_lock: tokio::sync::Mutex<()>,
     pub music: crate::music::MusicState,
+    /// AFK statuses: reason and the Unix time they went AFK.
+    afk: Mutex<HashMap<(GuildId, UserId), (String, i64)>>,
+    /// Channels with a sticky message, and a counter bumped by each new message
+    /// so only the last message in a burst reposts the sticky.
+    sticky: Mutex<HashMap<ChannelId, u64>>,
+    /// Keyword highlights per server, loaded on first use.
+    highlights: Mutex<HashMap<GuildId, Highlights>>,
+    /// When each member last spoke in each channel, so highlights skip people already there.
+    channel_activity: Mutex<HashMap<(ChannelId, UserId), Instant>>,
+    /// When each member was last sent a highlight DM.
+    highlight_cooldowns: Mutex<HashMap<UserId, Instant>>,
 }
 
 /// An active raid: a burst of joins was detected and protection is engaged.
@@ -52,6 +66,11 @@ pub const RAID_JOINS: usize = 10;
 pub const RAID_WINDOW: Duration = Duration::from_secs(15);
 /// How long raid mode stays on after the last spike.
 pub const RAID_DURATION: Duration = Duration::from_secs(10 * 60);
+
+/// Highlights skip members who spoke in the channel within this long.
+pub const HIGHLIGHT_ACTIVE: Duration = Duration::from_secs(5 * 60);
+/// The shortest gap between two highlight DMs to the same member.
+pub const HIGHLIGHT_COOLDOWN: Duration = Duration::from_secs(60);
 
 /// How long a member waits between messages that earn points.
 pub const POINTS_COOLDOWN: Duration = Duration::from_secs(60);
@@ -249,6 +268,135 @@ impl Data {
 
     pub fn music(&self) -> &crate::music::MusicState {
         &self.state.music
+    }
+
+    // --- AFK -----------------------------------------------------------------
+
+    pub fn load_afk(&self, statuses: Vec<db::presence::Afk>) {
+        let mut afk = self.state.afk.lock().unwrap();
+        for status in statuses {
+            afk.insert(
+                (
+                    GuildId::new(status.guild_id as u64),
+                    db::user_id(status.user_id),
+                ),
+                (status.reason, status.since),
+            );
+        }
+    }
+
+    pub fn set_afk(&self, guild_id: GuildId, user_id: UserId, reason: String, since: i64) {
+        self.state
+            .afk
+            .lock()
+            .unwrap()
+            .insert((guild_id, user_id), (reason, since));
+    }
+
+    /// Clears an AFK status and returns it (reason, since), if there was one.
+    pub fn take_afk(&self, guild_id: GuildId, user_id: UserId) -> Option<(String, i64)> {
+        self.state.afk.lock().unwrap().remove(&(guild_id, user_id))
+    }
+
+    pub fn afk(&self, guild_id: GuildId, user_id: UserId) -> Option<(String, i64)> {
+        self.state
+            .afk
+            .lock()
+            .unwrap()
+            .get(&(guild_id, user_id))
+            .cloned()
+    }
+
+    // --- Sticky messages -----------------------------------------------------
+
+    pub fn load_sticky(&self, channels: Vec<i64>) {
+        let mut sticky = self.state.sticky.lock().unwrap();
+        for channel in channels {
+            sticky.insert(db::channel_id(channel), 0);
+        }
+    }
+
+    pub fn set_sticky(&self, channel_id: ChannelId, on: bool) {
+        let mut sticky = self.state.sticky.lock().unwrap();
+        if on {
+            sticky.entry(channel_id).or_insert(0);
+        } else {
+            sticky.remove(&channel_id);
+        }
+    }
+
+    /// Records a new message in a sticky channel and returns its turn number,
+    /// or None if the channel has no sticky message.
+    pub fn bump_sticky(&self, channel_id: ChannelId) -> Option<u64> {
+        let mut sticky = self.state.sticky.lock().unwrap();
+        let turn = sticky.get_mut(&channel_id)?;
+        *turn += 1;
+        Some(*turn)
+    }
+
+    /// True if no newer message has arrived in the channel since `turn`.
+    pub fn is_latest_sticky_turn(&self, channel_id: ChannelId, turn: u64) -> bool {
+        self.state.sticky.lock().unwrap().get(&channel_id) == Some(&turn)
+    }
+
+    // --- Highlights ----------------------------------------------------------
+
+    pub fn cached_highlights(&self, guild_id: GuildId) -> Option<Highlights> {
+        self.state
+            .highlights
+            .lock()
+            .unwrap()
+            .get(&guild_id)
+            .cloned()
+    }
+
+    pub fn cache_highlights(&self, guild_id: GuildId, words: Vec<(UserId, String)>) {
+        self.state
+            .highlights
+            .lock()
+            .unwrap()
+            .insert(guild_id, Arc::new(words));
+    }
+
+    pub fn invalidate_highlights(&self, guild_id: GuildId) {
+        self.state.highlights.lock().unwrap().remove(&guild_id);
+    }
+
+    /// Notes that a member spoke in a channel.
+    pub fn note_activity(&self, channel_id: ChannelId, user_id: UserId) {
+        let mut activity = self.state.channel_activity.lock().unwrap();
+        let now = Instant::now();
+        if activity.len() > 20_000 {
+            activity.retain(|_, last| now.duration_since(*last) < HIGHLIGHT_ACTIVE);
+        }
+        activity.insert((channel_id, user_id), now);
+    }
+
+    /// True if the member spoke in the channel within the last few minutes.
+    pub fn recently_active(&self, channel_id: ChannelId, user_id: UserId) -> bool {
+        self.state
+            .channel_activity
+            .lock()
+            .unwrap()
+            .get(&(channel_id, user_id))
+            .is_some_and(|last| last.elapsed() < HIGHLIGHT_ACTIVE)
+    }
+
+    /// Returns true (and starts the cooldown) if the member can be sent a highlight now.
+    pub fn take_highlight_cooldown(&self, user_id: UserId) -> bool {
+        let mut cooldowns = self.state.highlight_cooldowns.lock().unwrap();
+        let now = Instant::now();
+        if cooldowns
+            .get(&user_id)
+            .is_some_and(|last| now.duration_since(*last) < HIGHLIGHT_COOLDOWN)
+        {
+            return false;
+        }
+        if cooldowns.len() > 10_000 {
+            cooldowns.retain(|_, last| now.duration_since(*last) < HIGHLIGHT_COOLDOWN);
+        }
+        cooldowns.insert(user_id, now);
+        true
     }
 
     /// Returns true (and starts a 10 second cooldown) if an auto-responder may fire here.

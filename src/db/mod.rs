@@ -4,6 +4,7 @@ pub mod engagement;
 pub mod levels;
 pub mod members;
 pub mod moderation;
+pub mod presence;
 pub mod server;
 pub mod shop;
 pub mod utility;

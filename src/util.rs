@@ -10,6 +10,14 @@ pub fn now() -> i64 {
         .unwrap_or_default()
 }
 
+/// Reads an environment variable, treating a blank value (`NAME=` in `.env`) as unset.
+pub fn env_var(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
 pub const MINUTE: u64 = 60;
 pub const HOUR: u64 = 60 * MINUTE;
 pub const DAY: u64 = 24 * HOUR;

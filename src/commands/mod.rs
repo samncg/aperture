@@ -11,10 +11,13 @@ mod jobs;
 mod levels;
 mod moderation;
 mod music;
+mod party;
+mod presence;
 mod protection;
 mod rolepanels;
 mod server;
 mod settings;
+mod setup;
 mod shop;
 mod staff;
 mod tickets;
@@ -34,7 +37,7 @@ use crate::error::{bail, user_error};
 use crate::util;
 
 /// The order categories appear in /help.
-pub const CATEGORIES: [&str; 13] = [
+pub const CATEGORIES: [&str; 14] = [
     "General",
     "Moderation",
     "Cases",
@@ -42,6 +45,7 @@ pub const CATEGORIES: [&str; 13] = [
     "Protection",
     "Economy",
     "Games",
+    "Fun",
     "Shop",
     "Levels",
     "Community",
@@ -58,6 +62,7 @@ pub fn all() -> Vec<poise::Command<Data, Error>> {
         general::userinfo(),
         general::serverinfo(),
         general::avatar(),
+        general::roleinfo(),
         context::userinfo_menu(),
         // Moderation
         moderation::warn(),
@@ -103,6 +108,11 @@ pub fn all() -> Vec<poise::Command<Data, Error>> {
         games::slots(),
         games::blackjack(),
         fun::gamechannel(),
+        // Fun
+        party::eight_ball(),
+        party::rps(),
+        party::roll(),
+        party::choose(),
         // Shop
         shop::shop(),
         shop::buy(),
@@ -144,12 +154,16 @@ pub fn all() -> Vec<poise::Command<Data, Error>> {
         utility::announce(),
         utility::message(),
         utility::countdown(),
+        presence::afk(),
+        presence::highlight(),
+        presence::sticky(),
         server::autoresponder(),
         server::schedule(),
         server::tempvoice(),
         server::room(),
         server::serverstats(),
         // Settings
+        setup::setup(),
         settings::config(),
         settings::escalation(),
     ]
@@ -245,4 +259,76 @@ pub async fn autocomplete_duration(_ctx: Context<'_>, partial: &str) -> CreateAu
         }
     }
     CreateAutocompleteResponse::new().set_choices(choices)
+}
+
+#[cfg(test)]
+mod tests {
+    /// Discord rejects the whole registration if any of these limits is broken,
+    /// so check them here instead of finding out at startup.
+    #[test]
+    fn commands_fit_discord_limits() {
+        let commands = super::all();
+        let slash: Vec<_> = commands
+            .iter()
+            .filter(|c| c.slash_action.is_some() || !c.subcommands.is_empty())
+            .collect();
+        assert!(slash.len() <= 100, "{} slash commands", slash.len());
+        let menus = commands
+            .iter()
+            .filter(|c| c.context_menu_action.is_some())
+            .count();
+        assert!(menus <= 10, "{menus} context menu commands");
+
+        let check = |name: &str, description: Option<&str>, path: &str| {
+            assert!(
+                (1..=32).contains(&name.chars().count())
+                    && name
+                        .chars()
+                        .all(|c| c.is_lowercase() || c.is_ascii_digit() || c == '_' || c == '-'),
+                "bad name {path}"
+            );
+            let description = description.unwrap_or_default();
+            assert!(
+                (1..=100).contains(&description.chars().count()),
+                "description of {path} is {} characters",
+                description.chars().count()
+            );
+        };
+
+        for command in slash {
+            check(
+                &command.name,
+                command.description.as_deref(),
+                &command.name,
+            );
+            assert!(command.subcommands.len() <= 25, "/{}", command.name);
+            let leaves: Vec<_> = if command.subcommands.is_empty() {
+                vec![command]
+            } else {
+                command.subcommands.iter().collect()
+            };
+            for leaf in leaves {
+                let path = format!("/{} {}", command.name, leaf.name);
+                if !command.subcommands.is_empty() {
+                    check(&leaf.name, leaf.description.as_deref(), &path);
+                }
+                assert!(leaf.parameters.len() <= 25, "{path}");
+                // Required options must come before optional ones.
+                let first_optional = leaf.parameters.iter().position(|p| !p.required);
+                if let Some(first) = first_optional {
+                    assert!(
+                        leaf.parameters[first..].iter().all(|p| !p.required),
+                        "{path}: required option after an optional one"
+                    );
+                }
+                for parameter in &leaf.parameters {
+                    check(
+                        &parameter.name,
+                        parameter.description.as_deref(),
+                        &format!("{path} {}", parameter.name),
+                    );
+                }
+            }
+        }
+    }
 }

@@ -665,3 +665,111 @@ async fn server_tools_and_trading() {
     let stats = moderation::moderator_stats(&pool, G, 0).await.unwrap();
     assert_eq!(stats, vec![(11, "warn".to_string(), 1)]);
 }
+
+#[tokio::test]
+async fn afk_round_trip() {
+    let pool = test_pool().await;
+    presence::set_afk(&pool, G, A, "Lunch").await.unwrap();
+    presence::set_afk(&pool, G, A, "Dinner").await.unwrap();
+    let all = presence::all_afk(&pool).await.unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].reason, "Dinner");
+    let cleared = presence::clear_afk(&pool, G, A).await.unwrap();
+    assert_eq!(cleared.map(|a| a.reason), Some("Dinner".to_string()));
+    assert!(presence::clear_afk(&pool, G, A).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn sticky_round_trip() {
+    let pool = test_pool().await;
+    let channel = ChannelId::new(500);
+    presence::set_sticky(&pool, G, channel, "Read the rules")
+        .await
+        .unwrap();
+    presence::set_sticky_message(&pool, channel, MessageId::new(42))
+        .await
+        .unwrap();
+    let sticky = presence::get_sticky(&pool, channel).await.unwrap().unwrap();
+    assert_eq!(sticky.content, "Read the rules");
+    assert_eq!(sticky.last_message, Some(42));
+
+    presence::set_sticky(&pool, G, channel, "New text")
+        .await
+        .unwrap();
+    let sticky = presence::get_sticky(&pool, channel).await.unwrap().unwrap();
+    assert_eq!(sticky.content, "New text");
+    assert_eq!(
+        sticky.last_message,
+        Some(42),
+        "the old copy is still tracked"
+    );
+
+    assert_eq!(presence::sticky_channels(&pool).await.unwrap(), vec![500]);
+    assert_eq!(presence::guild_stickies(&pool, G).await.unwrap().len(), 1);
+    assert!(
+        presence::remove_sticky(&pool, GuildId::new(2), channel)
+            .await
+            .unwrap()
+            .is_none(),
+        "another server can't remove it"
+    );
+    assert!(
+        presence::remove_sticky(&pool, G, channel)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        presence::get_sticky(&pool, channel)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn highlights_round_trip() {
+    let pool = test_pool().await;
+    assert!(presence::add_highlight(&pool, G, A, "rust").await.unwrap());
+    assert!(!presence::add_highlight(&pool, G, A, "rust").await.unwrap());
+    assert!(presence::add_highlight(&pool, G, A, "boba").await.unwrap());
+    assert!(presence::add_highlight(&pool, G, B, "rust").await.unwrap());
+    assert_eq!(
+        presence::user_highlights(&pool, G, A).await.unwrap(),
+        vec!["boba".to_string(), "rust".to_string()]
+    );
+    assert_eq!(presence::guild_highlights(&pool, G).await.unwrap().len(), 3);
+    assert!(
+        presence::remove_highlight(&pool, G, A, "boba")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !presence::remove_highlight(&pool, G, A, "boba")
+            .await
+            .unwrap()
+    );
+    assert_eq!(presence::clear_highlights(&pool, G, A).await.unwrap(), 1);
+    assert_eq!(presence::guild_highlights(&pool, G).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn member_log_and_levelup_settings() {
+    let pool = test_pool().await;
+    config::set(&pool, G, Setting::MemberLog(Some(77)))
+        .await
+        .unwrap();
+    config::set(
+        &pool,
+        G,
+        Setting::LevelupMessage(Some("GG {user}, level {level}!".into())),
+    )
+    .await
+    .unwrap();
+    let loaded = config::load(&pool, G).await.unwrap();
+    assert_eq!(loaded.member_log_channel, Some(77));
+    assert_eq!(
+        loaded.levelup_message.as_deref(),
+        Some("GG {user}, level {level}!")
+    );
+}

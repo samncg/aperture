@@ -15,8 +15,6 @@ mod template;
 mod ui;
 mod util;
 
-use std::env;
-
 use poise::serenity_prelude as serenity;
 use serenity::{CreateAllowedMentions, GatewayIntents, GuildId, User};
 use songbird::SerenityInit;
@@ -36,12 +34,12 @@ async fn main() {
         )
         .init();
 
-    let Ok(token) = env::var("DISCORD_TOKEN") else {
+    let Some(token) = util::env_var("DISCORD_TOKEN") else {
         error!("DISCORD_TOKEN is not set. Copy .env.example to .env and paste your bot token.");
         std::process::exit(1);
     };
 
-    let database_url = env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:bot.db".to_string());
+    let database_url = util::env_var("DATABASE_URL").unwrap_or_else(|| "sqlite:bot.db".to_string());
     let pool = match db::connect(&database_url).await {
         Ok(pool) => pool,
         Err(e) => {
@@ -74,6 +72,9 @@ async fn main() {
                         info!("Registered {} commands globally", commands.len());
                     }
                 }
+
+                data.load_afk(db::presence::all_afk(&data.db).await?);
+                data.load_sticky(db::presence::sticky_channels(&data.db).await?);
 
                 let bot = User::clone(&ready.user);
                 tasks::spawn(ctx.clone(), data.clone(), bot);
@@ -135,9 +136,8 @@ async fn main() {
 
 /// With GUILD_ID set, commands register to that one server and update instantly.
 fn dev_guild_id() -> Option<GuildId> {
-    env::var("GUILD_ID")
-        .ok()
-        .and_then(|id| id.trim().parse::<u64>().ok())
+    util::env_var("GUILD_ID")
+        .and_then(|id| id.parse::<u64>().ok())
         .filter(|id| *id != 0)
         .map(GuildId::new)
 }

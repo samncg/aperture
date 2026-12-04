@@ -14,8 +14,17 @@ use crate::db::members;
 use crate::error::bail;
 use crate::ui;
 
+/// The largest single bet. Keeps the biggest payout (20× on slots) far from overflowing.
+pub const MAX_BET: i64 = 1_000_000_000_000;
+
 /// Takes the bet from the wallet, or explains why it can't.
-async fn take_bet(ctx: Context<'_>, bet: i64, currency: &str) -> Result<(), Error> {
+pub(super) async fn take_bet(ctx: Context<'_>, bet: i64, currency: &str) -> Result<(), Error> {
+    if bet > MAX_BET {
+        bail!(
+            "The most you can bet at once is **{}**.",
+            ui::money(MAX_BET, currency)
+        );
+    }
     let guild_id = guild_id(ctx)?;
     let db = &ctx.data().db;
     if members::try_spend(db, guild_id, ctx.author().id, bet)
@@ -32,7 +41,7 @@ async fn take_bet(ctx: Context<'_>, bet: i64, currency: &str) -> Result<(), Erro
 }
 
 /// Pays out winnings (the full return, including the stake) and returns the new balance.
-async fn pay_out(ctx: Context<'_>, amount: i64) -> Result<i64, Error> {
+pub(super) async fn pay_out(ctx: Context<'_>, amount: i64) -> Result<i64, Error> {
     let guild_id = guild_id(ctx)?;
     let db = &ctx.data().db;
     if amount > 0 {
@@ -57,7 +66,13 @@ fn result_line(bet: i64, payout: i64, currency: &str) -> (String, serenity::Colo
     }
 }
 
-fn finish_embed(text: String, bet: i64, payout: i64, balance: i64, currency: &str) -> CreateEmbed {
+pub(super) fn finish_embed(
+    text: String,
+    bet: i64,
+    payout: i64,
+    balance: i64,
+    currency: &str,
+) -> CreateEmbed {
     let (line, colour) = result_line(bet, payout, currency);
     CreateEmbed::new()
         .colour(colour)

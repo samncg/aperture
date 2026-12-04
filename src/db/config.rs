@@ -40,6 +40,8 @@ pub struct GuildConfig {
     pub suggestions_channel: Option<i64>,
     pub tempvoice_hub: Option<i64>,
     pub tempvoice_category: Option<i64>,
+    pub member_log_channel: Option<i64>,
+    pub levelup_message: Option<String>,
     #[sqlx(skip)]
     pub blocked_words: Vec<String>,
     #[sqlx(skip)]
@@ -99,6 +101,8 @@ impl Default for GuildConfig {
             suggestions_channel: None,
             tempvoice_hub: None,
             tempvoice_category: None,
+            member_log_channel: None,
+            levelup_message: None,
             blocked_words: Vec::new(),
             autoresponders: Vec::new(),
             game_channels: Vec::new(),
@@ -134,7 +138,8 @@ pub async fn load(pool: &SqlitePool, guild_id: GuildId) -> Result<GuildConfig, s
                 ticket_category, ticket_staff_role, ticket_log_channel, starboard_channel,
                 starboard_threshold, starboard_emoji, voice_points, verify_role, verify_question,
                 verify_min_age_days, alt_age_days, birthday_channel, birthday_role,
-                birthday_last_date, suggestions_channel, tempvoice_hub, tempvoice_category
+                birthday_last_date, suggestions_channel, tempvoice_hub, tempvoice_category,
+                member_log_channel, levelup_message
          FROM guild_config WHERE guild_id = ?",
     )
     .bind(guild_id.sql())
@@ -232,6 +237,8 @@ settings! {
     SuggestionsChannel(Option<i64>) => "suggestions_channel",
     TempvoiceHub(Option<i64>) => "tempvoice_hub",
     TempvoiceCategory(Option<i64>) => "tempvoice_category",
+    MemberLog(Option<i64>) => "member_log_channel",
+    LevelupMessage(Option<String>) => "levelup_message",
 }
 
 /// Returns false if the word was already blocked.

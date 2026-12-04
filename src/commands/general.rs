@@ -3,9 +3,10 @@ use std::time::Duration;
 use poise::CreateReply;
 use poise::serenity_prelude as serenity;
 use serenity::{
-    ComponentInteractionCollector, ComponentInteractionDataKind, CreateActionRow, CreateEmbed,
-    CreateEmbedAuthor, CreateInteractionResponse, CreateInteractionResponseMessage,
-    CreateSelectMenu, CreateSelectMenuKind, CreateSelectMenuOption, PremiumTier, RoleId, User,
+    AutocompleteChoice, ComponentInteractionCollector, ComponentInteractionDataKind,
+    CreateActionRow, CreateAutocompleteResponse, CreateEmbed, CreateEmbedAuthor,
+    CreateInteractionResponse, CreateInteractionResponseMessage, CreateSelectMenu,
+    CreateSelectMenuKind, CreateSelectMenuOption, Permissions, PremiumTier, Role, RoleId, User,
 };
 
 use super::{CATEGORIES, guild_id};
@@ -26,12 +27,13 @@ fn category_blurb(category: &str) -> &'static str {
         "Protection" => "Raid protection, verification, alt checks, appeals",
         "Economy" => "Earn, bank and send coins",
         "Games" => "Bet coins on coinflip, dice, slots and blackjack",
+        "Fun" => "8-ball, rock paper scissors, dice rolls and picks",
         "Shop" => "Spend coins on roles and usable items",
         "Levels" => "Activity points, levels and role rewards",
         "Community" => "Welcomes, roles, tickets, giveaways, polls, birthdays",
         "Music" => "Play songs from YouTube and Spotify in voice",
-        "Utility" => "Reminders, messages, schedules, voice rooms, stats",
-        "Settings" => "Logs, currency, warnings and escalations",
+        "Utility" => "Reminders, AFK, highlights, sticky messages, schedules",
+        "Settings" => "Set up the server, logs, currency and escalations",
         _ => "",
     }
 }
@@ -81,7 +83,7 @@ fn overview_embed() -> CreateEmbed {
         .map(|c| format!("**{c}** · {}", category_blurb(c)))
         .collect();
     ui::info(format!(
-        "Pick a category below to see its commands.\n\n{}",
+        "Pick a category below to see its commands, or look one up with `/help command:`.\nStaff can set up the server from one menu with `/setup`.\n\n{}",
         lines.join("\n")
     ))
     .title("Aperture · Help")
@@ -113,9 +115,120 @@ fn category_menu(id: &str, selected: Option<&str>) -> Vec<CreateActionRow> {
     )]
 }
 
+/// Every slash command and subcommand: (full name, command).
+fn all_commands(ctx: Context<'_>) -> Vec<(String, &poise::Command<crate::data::Data, Error>)> {
+    let mut out = Vec::new();
+    for command in &ctx.framework().options().commands {
+        if command.slash_action.is_none() && command.subcommands.is_empty() {
+            continue;
+        }
+        if command.subcommands.is_empty() {
+            out.push((command.name.to_string(), command));
+        } else {
+            for sub in &command.subcommands {
+                out.push((format!("{} {}", command.name, sub.name), sub));
+            }
+        }
+    }
+    out
+}
+
+async fn autocomplete_command(ctx: Context<'_>, partial: &str) -> CreateAutocompleteResponse {
+    let partial = partial.trim().trim_start_matches('/').to_lowercase();
+    let choices = all_commands(ctx)
+        .into_iter()
+        .filter(|(name, _)| name.contains(&partial))
+        .take(25)
+        .map(|(name, _)| AutocompleteChoice::new(format!("/{name}"), name))
+        .collect();
+    CreateAutocompleteResponse::new().set_choices(choices)
+}
+
+/// Detailed help for one command: what it does, its options and who can use it.
+fn command_embed(ctx: Context<'_>, name: &str) -> Option<CreateEmbed> {
+    let name = name.trim().trim_start_matches('/').to_lowercase();
+    let commands = &ctx.framework().options().commands;
+    let (full, command) = all_commands(ctx)
+        .into_iter()
+        .find(|(full, _)| *full == name)?;
+    let parent = commands
+        .iter()
+        .find(|c| c.name == full.split(' ').next().unwrap_or_default())?;
+
+    let mut text = command
+        .description
+        .as_deref()
+        .unwrap_or("No description.")
+        .to_string();
+    if !command.parameters.is_empty() {
+        let options: Vec<String> = command
+            .parameters
+            .iter()
+            .map(|p| {
+                format!(
+                    "`{}`{} · {}",
+                    p.name,
+                    if p.required { "" } else { " *(optional)*" },
+                    p.description.as_deref().unwrap_or_default()
+                )
+            })
+            .collect();
+        text.push_str(&format!("\n\n**Options**\n{}", options.join("\n")));
+    }
+    let usage = std::iter::once(format!("/{full}"))
+        .chain(
+            command
+                .parameters
+                .iter()
+                .filter(|p| p.required)
+                .map(|p| format!("{}:", p.name)),
+        )
+        .collect::<Vec<_>>()
+        .join(" ");
+    text.push_str(&format!("\n\n**Usage** `{usage}`"));
+
+    let permissions = parent.default_member_permissions;
+    let who = if permissions.is_empty() {
+        "Everyone".to_string()
+    } else {
+        format!(
+            "Members with **{}**",
+            permissions.get_permission_names().join(", ")
+        )
+    };
+    let mut embed = ui::info(text)
+        .title(format!("/{full}"))
+        .field(
+            "Category",
+            parent.category.as_deref().unwrap_or("General"),
+            true,
+        )
+        .field("Who can use it", who, true);
+    if permissions.contains(Permissions::ADMINISTRATOR) {
+        embed = embed.footer(ui::footer(
+            "Admins can change who sees it in Server Settings → Integrations",
+        ));
+    }
+    Some(embed)
+}
+
 /// Show everything the bot can do
 #[poise::command(slash_command, category = "General")]
-pub async fn help(ctx: Context<'_>) -> Result<(), Error> {
+pub async fn help(
+    ctx: Context<'_>,
+    #[description = "Look up one command"]
+    #[autocomplete = "autocomplete_command"]
+    command: Option<String>,
+) -> Result<(), Error> {
+    if let Some(name) = command {
+        let Some(embed) = command_embed(ctx, &name) else {
+            bail!(
+                "There's no command called `/{}`. Run `/help` to browse them all.",
+                name.trim().trim_start_matches('/')
+            );
+        };
+        return ui::send_private(ctx, embed).await;
+    }
     let menu_id = format!("{}:help", ctx.id());
     let mut current = overview_embed();
     let handle = ctx
@@ -324,5 +437,85 @@ pub async fn avatar(
     let embed = ui::profile(user)
         .description(format!("[Open original]({url})"))
         .image(url);
+    ui::send(ctx, embed).await
+}
+
+/// Show details about a role
+#[poise::command(slash_command, guild_only, category = "General")]
+pub async fn roleinfo(
+    ctx: Context<'_>,
+    #[description = "Role to look up"] role: Role,
+) -> Result<(), Error> {
+    let (members, total) = match ctx.guild() {
+        Some(guild) => (
+            guild
+                .members
+                .values()
+                .filter(|m| m.roles.contains(&role.id))
+                .count(),
+            guild.member_count,
+        ),
+        None => (0, 0),
+    };
+    let colour = role.colour;
+    let colour_text = if colour.0 == 0 {
+        "Default".to_string()
+    } else {
+        format!("#{:06X}", colour.0)
+    };
+    let key_permissions = [
+        (Permissions::ADMINISTRATOR, "Administrator"),
+        (Permissions::MANAGE_GUILD, "Manage Server"),
+        (Permissions::MANAGE_ROLES, "Manage Roles"),
+        (Permissions::MANAGE_CHANNELS, "Manage Channels"),
+        (Permissions::MANAGE_MESSAGES, "Manage Messages"),
+        (Permissions::BAN_MEMBERS, "Ban Members"),
+        (Permissions::KICK_MEMBERS, "Kick Members"),
+        (Permissions::MODERATE_MEMBERS, "Timeout Members"),
+        (Permissions::MENTION_EVERYONE, "Mention Everyone"),
+    ];
+    let notable: Vec<&str> = key_permissions
+        .iter()
+        .filter(|(p, _)| role.permissions.contains(*p))
+        .map(|(_, name)| *name)
+        .collect();
+
+    let mut embed = CreateEmbed::new()
+        .colour(if colour.0 == 0 { ui::NEUTRAL } else { colour })
+        .title(&role.name)
+        .field("Role", format!("<@&{0}>\n`{0}`", role.id), true)
+        .field(
+            "Created",
+            ui::timestamp(role.id.created_at().unix_timestamp(), 'R'),
+            true,
+        )
+        .field("Colour", colour_text, true)
+        .field("Position", ui::num(i64::from(role.position)), true)
+        .field(
+            "Shown separately",
+            if role.hoist { "Yes" } else { "No" },
+            true,
+        )
+        .field(
+            "Mentionable",
+            if role.mentionable { "Yes" } else { "No" },
+            true,
+        )
+        .field(
+            "Key permissions",
+            if notable.is_empty() {
+                "None".to_string()
+            } else {
+                notable.join(", ")
+            },
+            false,
+        );
+    // The member list in the cache is only complete for smaller servers.
+    if total > 0 && (ctx.guild().map(|g| g.members.len() as u64).unwrap_or(0)) >= total {
+        embed = embed.field("Members", ui::num(members as i64), true);
+    }
+    if role.managed {
+        embed = embed.footer(ui::footer("Managed by an integration"));
+    }
     ui::send(ctx, embed).await
 }

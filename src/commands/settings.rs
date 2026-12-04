@@ -20,6 +20,7 @@ use crate::{ui, util};
         "view",
         "modlog",
         "messagelog",
+        "memberlog",
         "levelups",
         "currency",
         "dms",
@@ -62,18 +63,25 @@ async fn view(ctx: Context<'_>) -> Result<(), Error> {
     .filter(|on| **on)
     .count() as i64;
 
-    let lines = [
+    let on_off = |on: bool| if on { "On" } else { "Off" };
+    let role_or_off = |role: Option<i64>| role.map_or("Off".to_string(), |r| format!("<@&{r}>"));
+
+    let logs = [
         format!("**Mod log** {}", channel_or_off(config.mod_log_channel)),
         format!(
             "**Message log** {}",
             channel_or_off(config.message_log_channel)
         ),
-        format!("**Level-up messages** {levelups}"),
-        format!("**Currency** {}", config.currency_name),
+        format!(
+            "**Member log** {}",
+            channel_or_off(config.member_log_channel)
+        ),
         format!(
             "**DM members about actions** {}",
-            if config.dm_on_action { "On" } else { "Off" }
+            on_off(config.dm_on_action)
         ),
+    ];
+    let moderation = [
         format!(
             "**Automod** {} · `/automod status`",
             if automod_rules == 0 {
@@ -95,22 +103,36 @@ async fn view(ctx: Context<'_>) -> Result<(), Error> {
             }
         ),
         format!("**Ban appeals** {}", channel_or_off(config.appeals_channel)),
+    ];
+    let protection = [
         format!(
             "**Raid protection** {} · `/raid status`",
             crate::events::members::raid_level_name(config.raid_level)
         ),
         format!(
-            "**Voice points** {}",
-            if config.voice_points { "On" } else { "Off" }
+            "**Verification** {}",
+            config.verify_role.map_or("Off".to_string(), |r| format!(
+                "gives <@&{r}>{}",
+                if config.verify_question {
+                    " · math question"
+                } else {
+                    ""
+                }
+            ))
         ),
+        format!(
+            "**Alt check** {}",
+            if config.alt_age_days > 0 {
+                format!("accounts under {}", ui::plural(config.alt_age_days, "day"))
+            } else {
+                "Off".to_string()
+            }
+        ),
+    ];
+    let members = [
         format!("**Welcome** {}", channel_or_off(config.welcome_channel)),
         format!("**Goodbye** {}", channel_or_off(config.goodbye_channel)),
-        format!(
-            "**Auto-role** {}",
-            config
-                .autorole
-                .map_or("Off".to_string(), |r| format!("<@&{r}>"))
-        ),
+        format!("**Auto-role** {}", role_or_off(config.autorole)),
         format!(
             "**Tickets** {}",
             if config.ticket_category.is_some() {
@@ -119,13 +141,73 @@ async fn view(ctx: Context<'_>) -> Result<(), Error> {
                 "Off · `/tickets setup`"
             }
         ),
-        format!("**Starboard** {}", channel_or_off(config.starboard_channel)),
+        format!("**Temp voice** {}", channel_or_off(config.tempvoice_hub)),
     ];
-    ui::send_private(ctx, ui::info(lines.join("\n")).title("Settings")).await
+    let community = [
+        format!("**Level-up messages** {levelups}"),
+        format!("**Voice points** {}", on_off(config.voice_points)),
+        format!("**Currency** {}", config.currency_name),
+        format!("**Starboard** {}", channel_or_off(config.starboard_channel)),
+        format!(
+            "**Suggestions** {}",
+            channel_or_off(config.suggestions_channel)
+        ),
+        format!(
+            "**Birthdays** {}",
+            match (config.birthday_channel, config.birthday_role) {
+                (None, _) => "Off".to_string(),
+                (Some(c), None) => format!("<#{c}>"),
+                (Some(c), Some(r)) => format!("<#{c}> · <@&{r}>"),
+            }
+        ),
+    ];
+    let embed = ui::info("Change the basics quickly with `/setup`.")
+        .title("Settings")
+        .field(
+            "Logs",
+            logs.join(
+                "
+",
+            ),
+            false,
+        )
+        .field(
+            "Moderation",
+            moderation.join(
+                "
+",
+            ),
+            false,
+        )
+        .field(
+            "Protection",
+            protection.join(
+                "
+",
+            ),
+            false,
+        )
+        .field(
+            "Members",
+            members.join(
+                "
+",
+            ),
+            false,
+        )
+        .field(
+            "Community",
+            community.join(
+                "
+",
+            ),
+            false,
+        );
+    ui::send_private(ctx, embed).await
 }
 
 /// Checks the bot can post in a log channel by sending a short confirmation there.
-async fn test_log_channel(
+pub(super) async fn test_log_channel(
     ctx: Context<'_>,
     channel: ChannelId,
     purpose: &str,
@@ -185,6 +267,32 @@ async fn messagelog(
     ui::send_private(ctx, ui::success(text)).await
 }
 
+/// Choose where joins, leaves, nickname and role changes are logged
+#[poise::command(slash_command, guild_only)]
+async fn memberlog(
+    ctx: Context<'_>,
+    #[description = "Log channel. Leave empty to turn the member log off."]
+    #[channel_types("Text")]
+    channel: Option<GuildChannel>,
+) -> Result<(), Error> {
+    if let Some(channel) = &channel {
+        test_log_channel(ctx, channel.id, "Joins, leaves, nickname and role changes").await?;
+    }
+    save_setting(
+        ctx,
+        Setting::MemberLog(channel.as_ref().map(|c| c.id.sql())),
+    )
+    .await?;
+    let text = match channel {
+        Some(c) => format!(
+            "Joins, leaves, nickname and role changes will be logged in <#{}>.",
+            c.id
+        ),
+        None => "The member log is off.".to_string(),
+    };
+    ui::send_private(ctx, ui::success(text)).await
+}
+
 /// Choose whether and where level-ups are announced
 #[poise::command(slash_command, guild_only)]
 async fn levelups(
@@ -193,6 +301,9 @@ async fn levelups(
     #[description = "Post them in this channel instead of where the member chatted"]
     #[channel_types("Text")]
     channel: Option<GuildChannel>,
+    #[description = "Your own text with {user} and {level}. Type reset to go back to the default."]
+    #[max_length = 500]
+    message: Option<String>,
 ) -> Result<(), Error> {
     save_setting(ctx, Setting::LevelupMessages(enabled)).await?;
     save_setting(
@@ -200,13 +311,28 @@ async fn levelups(
         Setting::LevelupChannel(channel.as_ref().map(|c| c.id.sql())),
     )
     .await?;
-    let text = match (enabled, channel) {
+    if let Some(message) = message.as_deref().map(str::trim) {
+        let value = (!message.is_empty() && !message.eq_ignore_ascii_case("reset"))
+            .then(|| message.to_string());
+        save_setting(ctx, Setting::LevelupMessage(value)).await?;
+    }
+    let mut text = match (enabled, channel) {
         (false, _) => {
             "Level-up messages are off. Members still earn points, coins and roles.".to_string()
         }
         (true, Some(c)) => format!("Level-ups will be announced in <#{}>.", c.id),
         (true, None) => "Level-ups will be announced where the member chatted.".to_string(),
     };
+    if enabled {
+        let config = ctx.data().config(guild_id(ctx)?).await?;
+        if let Some(custom) = &config.levelup_message {
+            text.push_str(&format!(
+                "
+**Message** {}",
+                ui::truncate(custom, 300)
+            ));
+        }
+    }
     ui::send_private(ctx, ui::success(text)).await
 }
 

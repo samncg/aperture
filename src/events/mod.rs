@@ -3,7 +3,10 @@ mod automod;
 pub mod autorespond;
 mod channelgames;
 mod logs;
+pub mod memberlog;
 pub mod members;
+pub mod onboarding;
+pub mod presence;
 pub mod starboard;
 pub mod voice;
 
@@ -39,6 +42,7 @@ pub async fn handle(
                 if !game_turn {
                     autorespond::on_message(ctx, data, new_message).await?;
                 }
+                presence::on_message(ctx, data, new_message).await?;
                 levels::on_message(ctx, data, new_message).await?;
             }
         }
@@ -71,16 +75,32 @@ pub async fn handle(
             logs::message_edited(ctx, data, old_if_available.as_ref(), new.as_ref(), event).await?;
         }
         FullEvent::GuildMemberAddition { new_member } => {
+            memberlog::joined(ctx, data, new_member).await;
             members::member_joined(ctx, data, new_member).await?;
         }
-        FullEvent::GuildMemberRemoval { guild_id, user, .. } => {
+        FullEvent::GuildMemberRemoval {
+            guild_id,
+            user,
+            member_data_if_available,
+        } => {
+            memberlog::left(
+                ctx,
+                data,
+                *guild_id,
+                user,
+                member_data_if_available.as_ref(),
+            )
+            .await;
             members::member_left(ctx, data, *guild_id, user).await?;
         }
         FullEvent::GuildAuditLogEntryCreate { entry, guild_id } => {
             audit::entry_created(ctx, data, entry, *guild_id).await?;
         }
-        FullEvent::GuildCreate { guild, .. } => {
+        FullEvent::GuildCreate { guild, is_new } => {
             voice::seed(ctx, data, guild);
+            if *is_new == Some(true) {
+                onboarding::joined_guild(ctx, guild).await;
+            }
         }
         FullEvent::VoiceStateUpdate { old, new } => {
             voice::state_changed(ctx, data, old.as_ref(), new).await?;
