@@ -17,6 +17,7 @@ use crate::ui;
 
 pub const OPEN_BUTTON: &str = "ap:ticket_open";
 const CLOSE_BUTTON: &str = "ap:ticket_close";
+const CLAIM_BUTTON: &str = "ap:ticket_claim";
 /// Transcripts include at most this many messages.
 const TRANSCRIPT_LIMIT: usize = 1000;
 
@@ -54,6 +55,7 @@ pub async fn open_from_button(
     let Some(category) = config.ticket_category.map(db::channel_id) else {
         bail!("Tickets aren't set up yet. Ask an admin to run `/tickets setup`.");
     };
+    let _opening = data.ticket_lock().lock().await;
     if let Some(ticket) = community::open_ticket_for(&data.db, guild_id, press.user.id).await? {
         bail!("You already have an open ticket: <#{}>.", ticket.channel_id);
     }
@@ -147,11 +149,7 @@ async fn create(
     .footer(ui::footer(
         "Close this ticket with the button below or /ticket close",
     ));
-    let close = CreateActionRow::Buttons(vec![
-        CreateButton::new(CLOSE_BUTTON)
-            .label("Close ticket")
-            .style(ButtonStyle::Secondary),
-    ]);
+    let close = ticket_buttons(true);
     channel
         .send_message(
             &ctx.http,
@@ -163,6 +161,75 @@ async fn create(
         )
         .await?;
     Ok(channel.id)
+}
+
+/// The buttons under a ticket's first message. Claim disappears once someone claims it.
+fn ticket_buttons(claimable: bool) -> CreateActionRow {
+    let mut buttons = Vec::new();
+    if claimable {
+        buttons.push(
+            CreateButton::new(CLAIM_BUTTON)
+                .label("Claim")
+                .style(ButtonStyle::Primary),
+        );
+    }
+    buttons.push(
+        CreateButton::new(CLOSE_BUTTON)
+            .label("Close ticket")
+            .style(ButtonStyle::Secondary),
+    );
+    CreateActionRow::Buttons(buttons)
+}
+
+/// Staff take a ticket, so others know it's being handled.
+pub async fn claim_from_button(
+    ctx: &serenity::Context,
+    data: &Data,
+    press: &ComponentInteraction,
+) -> Result<(), Error> {
+    let Some(guild_id) = press.guild_id else {
+        return Ok(());
+    };
+    if community::ticket_in(&data.db, press.channel_id)
+        .await?
+        .is_none()
+    {
+        bail!("This ticket is already closed.");
+    }
+    let config = data.config(guild_id).await?;
+    let staff = config.ticket_staff_role.map(db::role_id);
+    if !press.member.as_ref().is_some_and(|m| is_staff(m, staff)) {
+        bail!("Only staff can claim tickets.");
+    }
+    let embed = press
+        .message
+        .embeds
+        .first()
+        .cloned()
+        .map(CreateEmbed::from)
+        .unwrap_or_else(|| ui::info(""))
+        .field("Claimed by", format!("<@{}>", press.user.id), true);
+    press
+        .create_response(
+            &ctx.http,
+            CreateInteractionResponse::UpdateMessage(
+                CreateInteractionResponseMessage::new()
+                    .embed(embed)
+                    .components(vec![ticket_buttons(false)]),
+            ),
+        )
+        .await?;
+    let _ = press
+        .channel_id
+        .send_message(
+            &ctx.http,
+            CreateMessage::new().embed(ui::success(format!(
+                "<@{}> is handling this ticket.",
+                press.user.id
+            ))),
+        )
+        .await;
+    Ok(())
 }
 
 pub async fn close_from_button(
@@ -183,16 +250,24 @@ pub async fn close_from_button(
     if !allowed {
         bail!("Only the person who opened this ticket or staff can close it.");
     }
-    press
-        .create_response(
-            &ctx.http,
-            CreateInteractionResponse::Message(
-                CreateInteractionResponseMessage::new()
-                    .embed(ui::info("Closing this ticket and saving a transcript…")),
-            ),
-        )
-        .await?;
-    close(ctx, data, guild_id, &ticket, &press.user).await
+    if !data.start_closing_ticket(press.channel_id) {
+        bail!("This ticket is already closing.");
+    }
+    let result = async {
+        press
+            .create_response(
+                &ctx.http,
+                CreateInteractionResponse::Message(
+                    CreateInteractionResponseMessage::new()
+                        .embed(ui::info("Closing this ticket and saving a transcript…")),
+                ),
+            )
+            .await?;
+        close(ctx, data, guild_id, &ticket, &press.user).await
+    }
+    .await;
+    data.finish_closing_ticket(press.channel_id);
+    result
 }
 
 /// Saves the transcript, posts it to the ticket log, and deletes the channel.

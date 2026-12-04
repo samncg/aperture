@@ -50,6 +50,10 @@ struct State {
     channel_activity: Mutex<HashMap<(ChannelId, UserId), Instant>>,
     /// When each member was last sent a highlight DM.
     highlight_cooldowns: Mutex<HashMap<UserId, Instant>>,
+    /// Serialises opening tickets, so a double click can't open two.
+    ticket_lock: tokio::sync::Mutex<()>,
+    /// Ticket channels being closed right now, so a double click can't close twice.
+    closing_tickets: Mutex<HashSet<ChannelId>>,
 }
 
 /// An active raid: a burst of joins was detected and protection is engaged.
@@ -264,6 +268,27 @@ impl Data {
 
     pub fn game_lock(&self) -> &tokio::sync::Mutex<()> {
         &self.state.game_lock
+    }
+
+    pub fn ticket_lock(&self) -> &tokio::sync::Mutex<()> {
+        &self.state.ticket_lock
+    }
+
+    /// Marks a ticket as closing. Returns false if it was already being closed.
+    pub fn start_closing_ticket(&self, channel_id: ChannelId) -> bool {
+        self.state
+            .closing_tickets
+            .lock()
+            .unwrap()
+            .insert(channel_id)
+    }
+
+    pub fn finish_closing_ticket(&self, channel_id: ChannelId) {
+        self.state
+            .closing_tickets
+            .lock()
+            .unwrap()
+            .remove(&channel_id);
     }
 
     pub fn music(&self) -> &crate::music::MusicState {

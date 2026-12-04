@@ -47,6 +47,7 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    let db_for_shutdown = pool.clone();
     let data = Data::new(pool);
     let dev_guild = dev_guild_id();
 
@@ -112,10 +113,9 @@ async fn main() {
 
     let shard_manager = client.shard_manager.clone();
     tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            info!("Shutting down");
-            shard_manager.shutdown_all().await;
-        }
+        shutdown_signal().await;
+        info!("Shutting down");
+        shard_manager.shutdown_all().await;
     });
 
     if let Err(e) = client.start().await {
@@ -131,6 +131,32 @@ async fn main() {
             error!("Client error: {e}");
         }
         std::process::exit(1);
+    }
+    // Flush the write-ahead log so the database file is complete on disk.
+    db_for_shutdown.close().await;
+    info!("Stopped");
+}
+
+/// Waits for Ctrl+C, or SIGTERM from Docker, systemd and other service managers.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut terminate) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = terminate.recv() => {}
+                }
+            }
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
     }
 }
 

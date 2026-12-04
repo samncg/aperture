@@ -374,8 +374,7 @@ pub async fn use_item(
         let coins = fastrand::i64((value / 4).max(1)..=value.max(1));
         let balance = db::members::add_balance(db, guild_id, user_id, coins).await?;
         format!(
-            "You opened **{}** and found **{}**.
-Wallet {}",
+            "You opened **{}** and found **{}**.\nWallet {}",
             item.name,
             ui::money(coins, &currency),
             ui::money(balance, &currency)

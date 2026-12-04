@@ -296,11 +296,7 @@ mod tests {
         };
 
         for command in slash {
-            check(
-                &command.name,
-                command.description.as_deref(),
-                &command.name,
-            );
+            check(&command.name, command.description.as_deref(), &command.name);
             assert!(command.subcommands.len() <= 25, "/{}", command.name);
             let leaves: Vec<_> = if command.subcommands.is_empty() {
                 vec![command]
@@ -330,5 +326,89 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod export {
+    use serde_json::{Value, json};
+
+    /// Writes the command catalogue to `target/commands.js` in the format the website's
+    /// command list and demo read (`aperture/commands.js` on ncgg.dev).
+    /// Run with `cargo test export_commands -- --ignored`.
+    #[test]
+    #[ignore]
+    fn export_commands() {
+        let commands = super::all();
+        let mut categories = Vec::new();
+        for category in super::CATEGORIES {
+            let mut list: Vec<Value> = Vec::new();
+            let in_category = commands
+                .iter()
+                .filter(|c| c.category.as_deref().unwrap_or("General") == category);
+            for command in in_category {
+                let staff = !command.default_member_permissions.is_empty();
+                if command.slash_action.is_none() && command.subcommands.is_empty() {
+                    let mut entry = json!({
+                        "n": command.context_menu_name.as_deref().unwrap_or_default(),
+                        "d": command.description.as_deref().unwrap_or_default(),
+                        "menu": 1,
+                    });
+                    if staff {
+                        entry["s"] = json!(1);
+                    }
+                    list.push(entry);
+                    continue;
+                }
+                let leaves: Vec<(String, &poise::Command<_, _>)> = if command.subcommands.is_empty()
+                {
+                    vec![(command.name.to_string(), command)]
+                } else {
+                    command
+                        .subcommands
+                        .iter()
+                        .map(|s| (format!("{} {}", command.name, s.name), s))
+                        .collect()
+                };
+                for (name, leaf) in leaves {
+                    let mut entry = json!({
+                        "n": name,
+                        "d": leaf.description.as_deref().unwrap_or_default(),
+                    });
+                    // Optional options end in "?".
+                    let options: Vec<String> = leaf
+                        .parameters
+                        .iter()
+                        .map(|p| {
+                            if p.required {
+                                p.name.to_string()
+                            } else {
+                                format!("{}?", p.name)
+                            }
+                        })
+                        .collect();
+                    if !options.is_empty() {
+                        entry["o"] = json!(options);
+                    }
+                    if staff {
+                        entry["s"] = json!(1);
+                    }
+                    list.push(entry);
+                }
+            }
+            categories.push(json!({
+                "name": category,
+                "blurb": super::general::category_blurb(category),
+                "commands": list,
+            }));
+        }
+        let body = serde_json::to_string(&json!({ "categories": categories })).unwrap();
+        std::fs::write(
+            "target/commands.js",
+            format!(
+                "/* Generated from the bot's source (cargo test export_commands -- --ignored). */\nwindow.APERTURE = {body};\n"
+            ),
+        )
+        .unwrap();
     }
 }

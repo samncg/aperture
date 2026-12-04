@@ -18,18 +18,18 @@ use crate::ui;
 
 const HELP_TIMEOUT: Duration = Duration::from_secs(300);
 
-fn category_blurb(category: &str) -> &'static str {
+pub(crate) fn category_blurb(category: &str) -> &'static str {
     match category {
-        "General" => "Info about members and the server",
+        "General" => "Info about members, roles and the server",
         "Moderation" => "Warn, time out, kick, ban and clean up",
         "Cases" => "Look up and manage moderation history",
         "Automod" => "Filter invites, links, spam and words",
         "Protection" => "Raid protection, verification, alt checks, appeals",
-        "Economy" => "Earn, bank and send coins",
+        "Economy" => "Earn, bank, trade and send coins",
         "Games" => "Bet coins on coinflip, dice, slots and blackjack",
         "Fun" => "8-ball, rock paper scissors, dice rolls and picks",
         "Shop" => "Spend coins on roles and usable items",
-        "Levels" => "Activity points, levels and role rewards",
+        "Levels" => "Activity points, rank cards and role rewards",
         "Community" => "Welcomes, roles, tickets, giveaways, polls, birthdays",
         "Music" => "Play songs from YouTube and Spotify in voice",
         "Utility" => "Reminders, AFK, highlights, sticky messages, schedules",

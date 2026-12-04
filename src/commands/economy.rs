@@ -54,10 +54,7 @@ pub async fn balance(
             ui::money(interest, &currency)
         ));
     }
-    let mut embed = ui::profile(user).description(lines.join(
-        "
-",
-    ));
+    let mut embed = ui::profile(user).description(lines.join("\n"));
     let mut footer = Vec::new();
     if row.balance + row.bank > 0 {
         let rank = members::rank(db, guild_id, user.id, Board::Coins).await?;
@@ -235,8 +232,7 @@ pub async fn work(ctx: Context<'_>) -> Result<(), Error> {
         .find(|j| j.shifts_required == shifts && j.shifts_required > job.shifts_required)
     {
         text.push_str(&format!(
-            "
-You unlocked **{}**. Switch with `/job apply`.",
+            "\nYou unlocked **{}**. Switch with `/job apply`.",
             unlocked.name
         ));
     }

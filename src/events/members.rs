@@ -195,19 +195,16 @@ async fn alt_check(ctx: &serenity::Context, config: &GuildConfig, member: &Membe
     if default_avatar {
         lines.push("**Avatar** default".to_string());
     }
-    let embed = ui::caution(lines.join(
-        "
-",
-    ))
-    .author(
-        serenity::CreateEmbedAuthor::new(format!("Possible alt · {}", member.user.tag()))
-            .icon_url(member.user.face()),
-    )
-    .footer(ui::footer(format!(
-        "Accounts younger than {} are flagged",
-        ui::plural(threshold, "day")
-    )))
-    .timestamp(Timestamp::now());
+    let embed = ui::caution(lines.join("\n"))
+        .author(
+            serenity::CreateEmbedAuthor::new(format!("Possible alt · {}", member.user.tag()))
+                .icon_url(member.user.face()),
+        )
+        .footer(ui::footer(format!(
+            "Accounts younger than {} are flagged",
+            ui::plural(threshold, "day")
+        )))
+        .timestamp(Timestamp::now());
     let _ = channel
         .send_message(
             &ctx.http,

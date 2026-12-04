@@ -141,19 +141,28 @@ pub async fn ticket(_ctx: Context<'_>) -> Result<(), Error> {
 #[poise::command(slash_command, guild_only, rename = "close")]
 async fn ticket_close(ctx: Context<'_>) -> Result<(), Error> {
     let ticket = current_ticket(ctx, false).await?;
-    ui::send(
-        ctx,
-        ui::info("Closing this ticket and saving a transcript…"),
-    )
-    .await?;
-    ticket_flow::close(
-        ctx.serenity_context(),
-        ctx.data(),
-        guild_id(ctx)?,
-        &ticket,
-        ctx.author(),
-    )
-    .await
+    let channel = ctx.channel_id();
+    if !ctx.data().start_closing_ticket(channel) {
+        bail!("This ticket is already closing.");
+    }
+    let result = async {
+        ui::send(
+            ctx,
+            ui::info("Closing this ticket and saving a transcript…"),
+        )
+        .await?;
+        ticket_flow::close(
+            ctx.serenity_context(),
+            ctx.data(),
+            guild_id(ctx)?,
+            &ticket,
+            ctx.author(),
+        )
+        .await
+    }
+    .await;
+    ctx.data().finish_closing_ticket(channel);
+    result
 }
 
 async fn set_access(ctx: Context<'_>, member: &User, allow: bool) -> Result<(), Error> {

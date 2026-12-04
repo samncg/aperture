@@ -1,0 +1,15 @@
+# Run with: docker compose up -d --build
+# Put DISCORD_TOKEN (and any other settings) in .env next to this file.
+services:
+  aperture:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: sqlite:/data/bot.db
+      YTDLP_PATH: /usr/local/bin/yt-dlp
+    volumes:
+      - aperture-data:/data
+
+volumes:
+  aperture-data:

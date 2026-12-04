@@ -22,6 +22,7 @@
   <a href="#features">Features</a> ·
   <a href="#using-aperture">Using Aperture</a> ·
   <a href="#examples">Examples</a> ·
+  <a href="#hosting">Hosting</a> ·
   <a href="#troubleshooting">Troubleshooting</a> ·
   <a href="#development">Development</a>
 </p>
@@ -33,6 +34,9 @@ Aperture replaces a handful of single-purpose bots with one that shares a single
 - **Calm by default.** Information embeds use a neutral stripe that blends into Discord's dark theme. Colour shows up only when it means something: 🟢 success, 🟡 caution, 🔴 errors and removals.
 - **Pings only when they matter.** The bot mentions people for reminders, giveaway winners and ticket openers, and nothing else.
 - **Slash commands throughout.** Every feature is a `/command` or a right-click action, and staff commands are hidden from members who can't use them.
+- **Set up in a minute.** `/setup` shows what's configured and lets staff pick channels and roles from menus, without typing a single option.
+
+More on the project page: **[ncgg.dev/aperture](https://ncgg.dev/aperture)**.
 
 ## Quick start
 
@@ -87,7 +91,9 @@ The database (`bot.db`) is created on first run, and new tables are added automa
 
 ### 4. Set up your server
 
-Run `/config view` in Discord to see every setting at a glance, then turn on what you want. The [server setup recipes](#server-setup-recipes) below give ready-to-paste examples.
+When Aperture joins a server it posts a short welcome with next steps. Then run **`/setup`**: one menu with a checklist of logs, welcome and goodbye messages, auto-role, raid protection, level-ups, starboard, suggestions, birthdays and ban appeals. Pick an item, pick a channel or role, done.
+
+`/config view` shows every setting at a glance, and the [server setup recipes](#server-setup-recipes) below cover the options `/setup` doesn't.
 
 ## Features
 
@@ -105,16 +111,16 @@ Raid detection with three response levels, button verification with an optional 
 Invite and link filters, mention limits, spam timeouts and a whole-word blocklist.
 
 **📜 Logs**
-A mod log for cases, automod and raids, and a message log for edits and deletions.
+A mod log for cases, automod and raids, a message log for edits and deletions, and a member log for joins, leaves, nicknames and roles.
 
 **🎫 Tickets**
-A button opens a private staff channel. Closed tickets send a transcript to the log channel and to the member.
+A button opens a private staff channel that staff can claim. Closed tickets send a transcript to the log channel and to the member.
 
 </td>
 <td width="50%" valign="top">
 
 **💰 Economy and games**
-Wallet and bank with interest, daily streaks, jobs, trading, coinflip, dice, slots and blackjack.
+Wallet and bank with interest, daily streaks, jobs, trading, coinflip, dice, slots, blackjack and rock paper scissors.
 
 **🛒 Shop**
 Role rewards, points boosts and lootboxes, with optional limited stock.
@@ -126,7 +132,7 @@ Points for chatting and voice, rendered rank cards, leaderboards and level roles
 YouTube links, playlists and searches, plus Spotify tracks, albums and playlists.
 
 **🎉 Community and utility**
-Welcomes, role panels, giveaways, polls, suggestions, starboard, birthdays, counting games, reminders, saved messages, schedules, countdowns, auto-responders, temp voice rooms and live stat channels.
+Welcomes, role panels, giveaways, polls, suggestions, starboard, birthdays, counting games, AFK, keyword highlights, sticky messages, reminders, saved messages, schedules, countdowns, auto-responders, temp voice rooms and live stat channels.
 
 </td>
 </tr>
@@ -175,6 +181,7 @@ Welcomes, role panels, giveaways, polls, suggestions, starboard, birthdays, coun
 **Logs**
 - Mod log: cases, automod removals and raid alerts
 - Message log: deleted and edited messages (with before and after) and bulk deletions
+- Member log (`/config memberlog`): joins (with account age, new accounts flagged), leaves (with roles and time in the server), nickname changes and role changes, with who made them
 
 **Economy**
 - `/balance` shows your wallet and bank. `/pay` sends coins, and `/leaderboard` ranks by wallet plus bank.
@@ -189,7 +196,13 @@ Welcomes, role panels, giveaways, polls, suggestions, starboard, birthdays, coun
 - `/coinflip` and `/dice` double your bet if you win.
 - `/slots` pays 1.5× for a pair, 8× for three of a kind and 20× for three 7s.
 - `/blackjack` is played with buttons: Hit, Stand and Double. Blackjack pays 3:2.
+- `/rps` plays rock paper scissors against the bot, with an optional bet.
 - `/gamechannel` turns a channel into **counting** or **word chain**. A wrong turn resets the run, and the best run is remembered.
+
+**Fun**
+- `/8ball` answers yes-or-no questions.
+- `/roll` rolls dice in standard notation: `d20`, `2d6`, `4d8+2`.
+- `/choose` picks between options separated by `|` or commas.
 
 **Shop**
 - `/shop`, `/buy` (with autocomplete), `/inventory` and `/use`
@@ -204,11 +217,12 @@ Welcomes, role panels, giveaways, polls, suggestions, starboard, birthdays, coun
 - Each level costs 100 more points than the last. Levelling up pays 50 coins × the new level.
 - `/rank` shows a rendered **rank card** with your avatar, rank, level and a progress bar. `/leaderboard board:Points` ranks the server.
 - `/levelroles` sets roles awarded at chosen levels, and `/points give|take|set` adjusts points.
+- `/config levelups` sets where level-ups are announced, and can take your own message with `{user}` and `{level}`.
 
 **Community**
 - `/welcome` and `/goodbye` post messages with placeholders, and `/autorole` gives new members a role.
 - `/rolepanel` lets members pick their own roles with buttons. Panels can be exclusive, so a member holds only one role from the panel at a time.
-- `/tickets` posts an "Open a ticket" button that creates a private channel with staff. Inside a ticket, `/ticket add`, `/ticket remove` and `/ticket close` manage it.
+- `/tickets` posts an "Open a ticket" button that creates a private channel with staff. Staff press **Claim** to show they're handling it. Inside a ticket, `/ticket add`, `/ticket remove` and `/ticket close` manage it.
 - `/giveaway start|end|reroll|list` runs giveaways with an Enter button, and winners are drawn automatically.
 - `/starboard` reposts messages that collect enough ⭐ reactions (or any emoji you choose).
 - `/poll` takes 2–10 answers. Votes are buttons, results update live as bars, and the final result is shown when time runs out.
@@ -222,6 +236,9 @@ Welcomes, role panels, giveaways, polls, suggestions, starboard, birthdays, coun
 - The bot leaves after 3 minutes with nothing playing, or when everyone else leaves the channel.
 
 **Utility**
+- `/afk` marks you as away. Anyone who mentions you sees why, and it turns off when you next talk.
+- `/highlight add` DMs you when someone says a word you follow (up to 15), in channels you can see, unless you chatted there in the last 5 minutes.
+- `/sticky set` keeps a message at the bottom of a channel, reposting it a few seconds after people chat.
 - `/remind` sends a reminder in the channel or by DM. `/reminders` lists or cancels them.
 - `/announce` opens a form for an embed (title, text, colour, image and footer) and can ping a role.
 - `/message create|edit|send|preview|list|delete` saves reusable messages as embeds or plain text.
@@ -232,8 +249,12 @@ Welcomes, role panels, giveaways, polls, suggestions, starboard, birthdays, coun
 - `/serverstats` adds channels that show live numbers: members, boosts, channels, roles or coins in circulation.
 
 **General**
-- `/help` lets you browse commands by category.
-- `/userinfo`, `/serverinfo`, `/avatar` and `/ping`, plus the **User info** right-click action
+- `/help` lets you browse commands by category, and `/help command:` explains one command, its options and who can use it.
+- `/userinfo`, `/serverinfo`, `/roleinfo`, `/avatar` and `/ping`, plus the **User info** right-click action
+
+**Settings**
+- `/setup` is a menu for the essentials: logs, welcome, goodbye, auto-role, raid protection, level-ups, starboard, suggestions, birthdays and appeals.
+- `/config` covers everything else, and `/config view` shows all settings grouped by area.
 
 </details>
 
@@ -355,6 +376,24 @@ Join a voice channel first, then:
 /remind when:2h what:Start the movie night stream dm:True
 ```
 
+### Staying in the loop
+
+```
+/afk reason:At the dentist, back at 3
+/highlight add word:aperture
+/highlight add word:movie night
+/sticky set message:Please keep this channel on topic. Questions go in #help. channel:#general
+```
+
+### Fun
+
+```
+/8ball question:Will it rain tomorrow?
+/rps hand:Rock bet:100
+/roll dice:4d8+2
+/choose options:Minecraft | Valorant | Among Us
+```
+
 ### Saved messages that post on a schedule
 
 ```
@@ -376,6 +415,7 @@ Pick the parts you want. These need **Manage Server**.
 ```
 /config modlog channel:#mod-log
 /config messagelog channel:#message-log
+/config memberlog channel:#member-log
 /config appeals channel:#appeals
 /config warnexpiry days:30
 /escalation set warnings:3 action:Timeout duration:1h
@@ -427,7 +467,7 @@ Pick the parts you want. These need **Manage Server**.
 
 ```
 /config currency name:gems
-/config levelups enabled:True channel:#level-ups
+/config levelups enabled:True channel:#level-ups message:GG {user}, you hit level {level}!
 /manageshop add name:VIP price:5000 role:@VIP description:A shiny name colour
 /manageshop add name:XP Boost price:1500 effect:Points boost (double points) effect_value:60
 /manageshop add name:Mystery Box price:800 effect:Lootbox (random coins) effect_value:2000 stock:25
@@ -452,6 +492,52 @@ Pick the parts you want. These need **Manage Server**.
 
 </details>
 
+## Hosting
+
+Aperture is one program and one SQLite file, so it runs anywhere: a small VPS, a Raspberry Pi or a spare PC.
+
+### Docker
+
+```powershell
+Copy-Item .env.example .env   # paste your token into .env
+docker compose up -d --build
+docker compose logs -f
+```
+
+The image includes yt-dlp, keeps the database in the `aperture-data` volume, and runs as a non-root user. Update with `git pull` and the same `up` command.
+
+### Without Docker (Linux, systemd)
+
+```bash
+cargo build --release
+sudo cp target/release/aperture /usr/local/bin/
+```
+
+Create `/etc/systemd/system/aperture.service`:
+
+```ini
+[Unit]
+Description=Aperture Discord bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/opt/aperture
+EnvironmentFile=/opt/aperture/.env
+ExecStart=/usr/local/bin/aperture
+Restart=on-failure
+User=aperture
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Then `sudo systemctl enable --now aperture`. Put `.env` in `/opt/aperture` with `DATABASE_URL=sqlite:/opt/aperture/bot.db`.
+
+### Backups
+
+The whole state is the database file (`bot.db`, plus `bot.db-wal` while running). Stop the bot and copy it, or copy it live with `sqlite3 bot.db ".backup backup.db"`.
+
 ## Troubleshooting
 
 <details>
@@ -473,9 +559,15 @@ Discord only lets a bot act on members and roles **below** its own highest role.
 </details>
 
 <details>
+<summary><b>Highlights or AFK replies don't show up</b></summary>
+
+Highlights arrive by DM, so members need **Allow direct messages from server members** turned on for the server. They're also skipped while you're chatting in that channel (for 5 minutes after your last message), and each member gets at most one highlight a minute.
+</details>
+
+<details>
 <summary><b>Music doesn't play</b></summary>
 
-Check that yt-dlp is installed and either on your PATH or set in `YTDLP_PATH`. If YouTube recently changed something, update yt-dlp with `yt-dlp -U`. Spotify albums and playlists also need `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`.
+Check that yt-dlp is installed and either on your PATH or set in `YTDLP_PATH`. If YouTube recently changed something, update yt-dlp with `yt-dlp -U` (in Docker, rebuild the image). Recent yt-dlp versions may also need a JavaScript runtime such as [Deno](https://deno.com) for YouTube; see the yt-dlp README. Spotify albums and playlists also need `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`.
 </details>
 
 ## Development
@@ -483,10 +575,11 @@ Check that yt-dlp is installed and either on your PATH or set in `YTDLP_PATH`. I
 | Command | What it does |
 | --- | --- |
 | `cargo run` | Build and start the bot |
-| `cargo test` | Run the tests, including every database query against an in-memory SQLite |
+| `cargo test` | Run the tests: every database query against an in-memory SQLite, parsers, and a check that every command fits Discord's limits |
 | `cargo clippy` | Lint |
 | `cargo fmt` | Format |
 | `cargo build --release` | Optimized build in `target/release/` |
+| `cargo test export_commands -- --ignored` | Write the command list to `target/commands.js`, the file the [website](https://ncgg.dev/aperture) reads for its command list and demo |
 
 ### Project layout
 
@@ -508,8 +601,9 @@ src/
   error.rs             friendly error replies
   util.rs              duration and date parsing, Discord error codes
   db/                  queries, one file per area (with tests)
-  events/              automod, logs, audit log, joins, raids and alts, voice and temp rooms,
-                       starboard, counting and word chain, auto-responders
+  events/              automod, message and member logs, audit log, joins, raids and alts,
+                       voice and temp rooms, starboard, counting and word chain,
+                       auto-responders, AFK, highlights, sticky messages, onboarding
   components/          persistent buttons: appeals, tickets, role panels, giveaways,
                        verification, alt flags, polls, suggestions
   commands/            slash and right-click commands, one file per area

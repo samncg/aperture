@@ -136,10 +136,7 @@ pub async fn award(
         let roles: Vec<String> = granted.iter().map(|r| format!("<@&{r}>")).collect();
         lines.push(format!("Unlocked {}", roles.join(", ")));
     }
-    let embed = ui::profile(user).description(lines.join(
-        "
-",
-    ));
+    let embed = ui::profile(user).description(lines.join("\n"));
     if let Err(e) = channel
         .send_message(&ctx.http, CreateMessage::new().embed(embed))
         .await

@@ -163,46 +163,11 @@ async fn view(ctx: Context<'_>) -> Result<(), Error> {
     ];
     let embed = ui::info("Change the basics quickly with `/setup`.")
         .title("Settings")
-        .field(
-            "Logs",
-            logs.join(
-                "
-",
-            ),
-            false,
-        )
-        .field(
-            "Moderation",
-            moderation.join(
-                "
-",
-            ),
-            false,
-        )
-        .field(
-            "Protection",
-            protection.join(
-                "
-",
-            ),
-            false,
-        )
-        .field(
-            "Members",
-            members.join(
-                "
-",
-            ),
-            false,
-        )
-        .field(
-            "Community",
-            community.join(
-                "
-",
-            ),
-            false,
-        );
+        .field("Logs", logs.join("\n"), false)
+        .field("Moderation", moderation.join("\n"), false)
+        .field("Protection", protection.join("\n"), false)
+        .field("Members", members.join("\n"), false)
+        .field("Community", community.join("\n"), false);
     ui::send_private(ctx, embed).await
 }
 
@@ -326,11 +291,7 @@ async fn levelups(
     if enabled {
         let config = ctx.data().config(guild_id(ctx)?).await?;
         if let Some(custom) = &config.levelup_message {
-            text.push_str(&format!(
-                "
-**Message** {}",
-                ui::truncate(custom, 300)
-            ));
+            text.push_str(&format!("\n**Message** {}", ui::truncate(custom, 300)));
         }
     }
     ui::send_private(ctx, ui::success(text)).await

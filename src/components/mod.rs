@@ -56,6 +56,7 @@ pub async fn handle(ctx: &serenity::Context, data: &Data, interaction: &Interact
             }
             ["ap", "ticket_open"] => tickets::open_from_button(ctx, data, press).await,
             ["ap", "ticket_close"] => tickets::close_from_button(ctx, data, press).await,
+            ["ap", "ticket_claim"] => tickets::claim_from_button(ctx, data, press).await,
             ["ap", "role", panel, role] => {
                 rolepanels::toggle(
                     ctx,
