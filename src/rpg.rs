@@ -160,10 +160,19 @@ pub fn gain_xp(level: i64, xp: i64, gained: i64) -> (i64, i64, i64) {
 
 // --- Health and stamina over time ----------------------------------------------
 
-/// Health after resting since `since`, capped at `max_hp`.
-pub fn hp_now(hp: i64, since: i64, max_hp: i64, now: i64) -> i64 {
+/// Health after resting since `since`, capped at `max_hp`, and the timestamp to
+/// store so progress toward the next point isn't lost.
+pub fn hp_now(hp: i64, since: i64, max_hp: i64, now: i64) -> (i64, i64) {
+    let max_hp = max_hp.max(1);
     let rested = (now - since).max(0);
-    (hp + rested * max_hp / FULL_HEAL_SECS).clamp(0, max_hp)
+    let gained = rested * max_hp / FULL_HEAL_SECS;
+    if hp + gained >= max_hp {
+        return (max_hp, now);
+    }
+    // Move the clock forward only by the time those points took, rounded up so
+    // the same seconds are never counted twice.
+    let used = (gained * FULL_HEAL_SECS + max_hp - 1) / max_hp;
+    ((hp + gained).max(0), since + used)
 }
 
 /// Stamina after resting, and the timestamp to store so partial progress isn't lost.
@@ -656,9 +665,29 @@ mod tests {
 
     #[test]
     fn rests_over_time() {
-        assert_eq!(hp_now(10, 0, 100, 0), 10);
-        assert_eq!(hp_now(10, 0, 100, FULL_HEAL_SECS / 2), 60);
-        assert_eq!(hp_now(10, 0, 100, FULL_HEAL_SECS * 3), 100);
+        assert_eq!(hp_now(10, 0, 100, 0), (10, 0));
+        assert_eq!(
+            hp_now(10, 0, 100, FULL_HEAL_SECS / 2),
+            (60, FULL_HEAL_SECS / 2)
+        );
+        assert_eq!(
+            hp_now(10, 0, 100, FULL_HEAL_SECS * 3),
+            (100, FULL_HEAL_SECS * 3)
+        );
+        // Checking often (and saving each time) heals as fast as checking once.
+        let per_point = FULL_HEAL_SECS / 100;
+        let (mut hp, mut since) = (10, 0);
+        for now in (0..=per_point * 40).step_by(7) {
+            (hp, since) = hp_now(hp, since, 100, now);
+        }
+        assert_eq!(hp_now(hp, since, 100, per_point * 40).0, 50);
+        // With odd maximums, checking every second never heals faster than the
+        // rate, and loses less than a second per point.
+        let (mut hp, mut since) = (0, 0);
+        for now in 0..=FULL_HEAL_SECS / 2 {
+            (hp, since) = hp_now(hp, since, 337, now);
+        }
+        assert!((337 / 2 - 3..=337 / 2).contains(&hp), "{hp}");
 
         assert_eq!(
             stamina_now(0, 0, STAMINA_EVERY * 2 + 10),

@@ -1,18 +1,17 @@
 use std::time::Duration;
 
-use poise::CreateReply;
 use poise::serenity_prelude as serenity;
-use serenity::{
-    ButtonStyle, ComponentInteractionCollector, CreateActionRow, CreateButton, CreateEmbed,
-    CreateInteractionResponse, CreateInteractionResponseMessage,
-};
+use serenity::{ButtonStyle, CreateActionRow, CreateButton, CreateEmbed, GuildId, UserId};
+use sqlx::SqlitePool;
+use tracing::warn;
 
 use super::economy::currency;
 use super::guild_id;
 use crate::data::{Context, Error};
-use crate::db::members;
+use crate::db::{members, stakes};
 use crate::error::bail;
-use crate::ui;
+use crate::live;
+use crate::{ui, util};
 
 /// The largest single bet. Keeps the biggest payout (20× on slots) far from overflowing.
 pub const MAX_BET: i64 = 1_000_000_000_000;
@@ -48,6 +47,70 @@ pub(super) async fn pay_out(ctx: Context<'_>, amount: i64) -> Result<i64, Error>
         Ok(members::add_balance(db, guild_id, ctx.author().id, amount).await?)
     } else {
         Ok(members::get(db, guild_id, ctx.author().id).await?.balance)
+    }
+}
+
+/// Coins held for a game that takes more than one step. They're kept in the
+/// database while the game runs; whatever hasn't been paid out when this is
+/// dropped (an error, a panic) goes back to the players, and anything still
+/// held when the bot restarts is returned at startup.
+pub(super) struct Stakes {
+    db: SqlitePool,
+    guild_id: GuildId,
+    held: Vec<i64>,
+}
+
+impl Stakes {
+    pub fn new(ctx: Context<'_>) -> Result<Stakes, Error> {
+        Ok(Stakes {
+            db: ctx.data().db.clone(),
+            guild_id: guild_id(ctx)?,
+            held: Vec::new(),
+        })
+    }
+
+    /// Moves coins from a member's wallet into the pot. False if they can't cover it.
+    pub async fn take(&mut self, user_id: UserId, amount: i64) -> Result<bool, Error> {
+        match stakes::hold(&self.db, self.guild_id, user_id, amount, util::now()).await? {
+            Some(id) => {
+                self.held.push(id);
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// Ends the game: empties the pot and pays these amounts, all at once.
+    pub async fn pay(&mut self, payouts: &[(UserId, i64)]) -> Result<(), Error> {
+        if !stakes::settle(&self.db, self.guild_id, &self.held, payouts).await? {
+            return Err("a game's stakes were already settled".into());
+        }
+        self.held.clear();
+        Ok(())
+    }
+
+    /// Gives everything in the pot back.
+    pub async fn refund(&mut self) -> Result<(), Error> {
+        stakes::refund(&self.db, &self.held).await?;
+        self.held.clear();
+        Ok(())
+    }
+}
+
+impl Drop for Stakes {
+    fn drop(&mut self) {
+        if self.held.is_empty() {
+            return;
+        }
+        let (db, held) = (self.db.clone(), std::mem::take(&mut self.held));
+        // If the runtime is gone the bot is stopping; startup returns them instead.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                if let Err(e) = stakes::refund(&db, &held).await {
+                    warn!("Couldn't return the coins of an unfinished game: {e}");
+                }
+            });
+        }
     }
 }
 
@@ -304,7 +367,23 @@ pub async fn blackjack(
     bet: i64,
 ) -> Result<(), Error> {
     let currency = currency(ctx).await?;
-    take_bet(ctx, bet, &currency).await?;
+    if bet > MAX_BET {
+        bail!(
+            "The most you can bet at once is **{}**.",
+            ui::money(MAX_BET, &currency)
+        );
+    }
+    let author = ctx.author().id;
+    let guild_id = guild_id(ctx)?;
+    let db = &ctx.data().db;
+    let mut stakes = Stakes::new(ctx)?;
+    if !stakes.take(author, bet).await? {
+        let balance = members::get(db, guild_id, author).await?.balance;
+        bail!(
+            "You can't cover that bet. Your wallet has **{}**.",
+            ui::money(balance, &currency)
+        );
+    }
 
     let mut table = Table {
         deck: new_deck(),
@@ -319,94 +398,77 @@ pub async fn blackjack(
         table.dealer.push(card);
     }
 
-    // A natural (or the dealer's) ends the hand straight away.
-    if hand_value(&table.player) == 21 || hand_value(&table.dealer) == 21 {
-        let payout = table.settle();
-        let balance = pay_out(ctx, payout).await?;
-        let (line, colour) = result_line(bet, payout, &currency);
-        let embed = table
-            .embed(true, &currency)
-            .colour(colour)
-            .description(format!("{}\n\n{line}", embed_text(&table)))
-            .footer(ui::footer(format!(
-                "Wallet {}",
-                ui::money(balance, &currency)
-            )));
-        return ui::send(ctx, embed).await;
-    }
-
     let prefix = format!("{}:bj", ctx.id());
-    let wallet = members::get(&ctx.data().db, guild_id(ctx)?, ctx.author().id)
-        .await?
-        .balance;
-    let handle = ctx
-        .send(
-            CreateReply::default()
-                .embed(table.embed(false, &currency))
-                .components(blackjack_buttons(&prefix, wallet >= bet)),
-        )
-        .await?;
-
-    let author = ctx.author().id;
+    let mut presses = live::Presses::new(ctx, &prefix);
+    let mut message = live::LiveMessage::new(ctx);
     let mut last_press = None;
-    loop {
-        let Some(press) = ComponentInteractionCollector::new(ctx)
-            .filter({
-                let prefix = prefix.clone();
-                move |press| press.data.custom_id.starts_with(&prefix) && press.user.id == author
-            })
-            .timeout(Duration::from_secs(60))
-            .await
-        else {
-            break;
-        };
-        let action = press
-            .data
-            .custom_id
-            .rsplit(':')
-            .next()
-            .unwrap_or_default()
-            .to_string();
-        match action.as_str() {
-            "hit" => {
-                let card = table.draw();
-                table.player.push(card);
-                if hand_value(&table.player) >= 21 {
-                    last_press = Some(press);
-                    break;
-                }
-                press
-                    .create_response(
-                        ctx,
-                        CreateInteractionResponse::UpdateMessage(
-                            CreateInteractionResponseMessage::new()
-                                .embed(table.embed(false, &currency))
-                                .components(blackjack_buttons(&prefix, false)),
-                        ),
-                    )
-                    .await?;
+
+    // A natural (or the dealer's) ends the hand straight away.
+    if hand_value(&table.player) != 21 && hand_value(&table.dealer) != 21 {
+        let wallet = members::get(db, guild_id, author).await?.balance;
+        message
+            .show(
+                None,
+                table.embed(false, &currency),
+                blackjack_buttons(&prefix, wallet >= bet),
+            )
+            .await?;
+        while let Some(press) = presses.within(Duration::from_secs(60)).await {
+            if press.user.id != author {
+                live::whisper(
+                    ctx,
+                    &press,
+                    ui::error("This isn't your hand. Start your own with `/blackjack`."),
+                )
+                .await;
+                continue;
             }
-            "double" => {
-                if members::try_spend(&ctx.data().db, guild_id(ctx)?, author, bet)
-                    .await?
-                    .is_some()
-                {
+            match live::action(&press) {
+                "hit" => {
+                    let card = table.draw();
+                    table.player.push(card);
+                    if hand_value(&table.player) >= 21 {
+                        last_press = Some(press);
+                        break;
+                    }
+                    let rows = blackjack_buttons(&prefix, false);
+                    message
+                        .show(Some(press), table.embed(false, &currency), rows)
+                        .await?;
+                }
+                "double" if table.player.len() == 2 => {
+                    if !stakes.take(author, bet).await? {
+                        let wallet = members::get(db, guild_id, author).await?.balance;
+                        live::whisper(
+                            ctx,
+                            &press,
+                            ui::error(format!(
+                                "Doubling costs another **{}**, and your wallet has **{}**. Hit or stand instead.",
+                                ui::money(bet, &currency),
+                                ui::money(wallet, &currency)
+                            )),
+                        )
+                        .await;
+                        continue;
+                    }
                     table.bet *= 2;
                     let card = table.draw();
                     table.player.push(card);
+                    last_press = Some(press);
+                    break;
                 }
-                last_press = Some(press);
-                break;
-            }
-            _ => {
-                last_press = Some(press);
-                break;
+                "double" => live::acknowledge(ctx, &press).await,
+                _ => {
+                    last_press = Some(press);
+                    break;
+                }
             }
         }
     }
 
     let payout = table.settle();
-    let balance = pay_out(ctx, payout).await?;
+    stakes.pay(&[(author, payout)]).await?;
+    let balance = members::get(db, guild_id, author).await?.balance;
     let (line, colour) = result_line(table.bet, payout, &currency);
     let embed = table
         .embed(true, &currency)
@@ -416,30 +478,7 @@ pub async fn blackjack(
             "Wallet {}",
             ui::money(balance, &currency)
         )));
-
-    match last_press {
-        Some(press) => {
-            press
-                .create_response(
-                    ctx,
-                    CreateInteractionResponse::UpdateMessage(
-                        CreateInteractionResponseMessage::new()
-                            .embed(embed)
-                            .components(Vec::new()),
-                    ),
-                )
-                .await?;
-        }
-        None => {
-            handle
-                .edit(
-                    ctx,
-                    CreateReply::default().embed(embed).components(Vec::new()),
-                )
-                .await?;
-        }
-    }
-    Ok(())
+    message.show(last_press, embed, Vec::new()).await
 }
 
 fn embed_text(table: &Table) -> String {

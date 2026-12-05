@@ -6,6 +6,7 @@ mod db;
 mod error;
 mod events;
 mod levels;
+mod live;
 mod modal;
 mod moderation;
 mod music;
@@ -48,6 +49,13 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    // Games hold bets in the database while they run; any still held now were
+    // cut short when the bot last stopped, so give them back.
+    match db::stakes::refund_all(&pool).await {
+        Ok((0, _)) => {}
+        Ok((count, coins)) => info!("Returned {coins} coins from {count} unfinished game bets"),
+        Err(e) => error!("Couldn't return bets from unfinished games: {e}"),
+    }
     let db_for_shutdown = pool.clone();
     let data = Data::new(pool);
     let dev_guild = dev_guild_id();

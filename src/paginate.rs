@@ -8,7 +8,7 @@ use serenity::{
 };
 
 use crate::data::{Context, Error};
-use crate::ui;
+use crate::{live, ui};
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -104,14 +104,10 @@ pub async fn paginate(
     }
 
     // Timed out: keep the current page, drop the buttons.
-    handle
-        .edit(
-            ctx,
-            CreateReply::default()
-                .embed(pages[page].clone())
-                .components(Vec::new()),
-        )
-        .await?;
+    let closed = CreateReply::default()
+        .embed(pages[page].clone())
+        .components(Vec::new());
+    live::close(ctx, &handle, closed).await;
     Ok(())
 }
 

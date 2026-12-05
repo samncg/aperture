@@ -18,7 +18,7 @@ use crate::db::GuildConfig;
 use crate::db::config::Setting;
 use crate::error::{UserError, user_error};
 use crate::events::members::{RAID_LEVELS, raid_level_name, raid_level_summary};
-use crate::ui;
+use crate::{live, ui};
 
 const SETUP_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -515,8 +515,11 @@ pub async fn setup(ctx: Context<'_>) -> Result<(), Error> {
     }
 
     let config = ctx.data().config(guild_id).await?;
-    handle
-        .edit(ctx, reply(dashboard(&config, None, None), Vec::new()))
-        .await?;
+    live::close(
+        ctx,
+        &handle,
+        reply(dashboard(&config, None, None), Vec::new()),
+    )
+    .await;
     Ok(())
 }

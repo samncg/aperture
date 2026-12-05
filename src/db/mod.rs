@@ -9,6 +9,7 @@ pub mod presence;
 pub mod rpg;
 pub mod server;
 pub mod shop;
+pub mod stakes;
 pub mod utility;
 
 use std::str::FromStr;

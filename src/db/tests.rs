@@ -904,3 +904,63 @@ async fn rpg_characters_and_items() {
     assert!(!rpg::delete(&pool, G, A).await.unwrap());
     assert!(rpg::items(&pool, G, A).await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn held_stakes() {
+    let pool = test_pool().await;
+    let balance = |user| {
+        let pool = pool.clone();
+        async move { members::get(&pool, G, user).await.unwrap().balance }
+    };
+    members::add_balance(&pool, G, A, 100).await.unwrap();
+
+    // Holding takes from the wallet, and only what's there.
+    let a1 = stakes::hold(&pool, G, A, 60, 1).await.unwrap().unwrap();
+    assert_eq!(balance(A).await, 40);
+    assert_eq!(stakes::hold(&pool, G, A, 60, 1).await.unwrap(), None);
+    assert_eq!(stakes::hold(&pool, G, A, 0, 1).await.unwrap(), None);
+    assert_eq!(stakes::hold(&pool, G, B, 50, 1).await.unwrap(), None);
+    assert_eq!(balance(A).await, 40);
+    members::add_balance(&pool, G, B, 50).await.unwrap();
+    let b1 = stakes::hold(&pool, G, B, 50, 1).await.unwrap().unwrap();
+    assert_eq!(balance(B).await, 0);
+
+    // Settling pays the winner once, and only once.
+    assert!(
+        stakes::settle(&pool, G, &[a1, b1], &[(A, 110)])
+            .await
+            .unwrap()
+    );
+    assert_eq!((balance(A).await, balance(B).await), (150, 0));
+    assert!(
+        !stakes::settle(&pool, G, &[a1, b1], &[(A, 110)])
+            .await
+            .unwrap()
+    );
+    assert_eq!(balance(A).await, 150);
+
+    // Refunds give stakes back once.
+    let a2 = stakes::hold(&pool, G, A, 30, 1).await.unwrap().unwrap();
+    assert_eq!(stakes::refund(&pool, &[a2]).await.unwrap(), 30);
+    assert_eq!(stakes::refund(&pool, &[a2]).await.unwrap(), 0);
+    assert_eq!(balance(A).await, 150);
+
+    // A game whose stake was already refunded can't also pay out, and the
+    // failed settle leaves its other stakes held.
+    let a3 = stakes::hold(&pool, G, A, 10, 1).await.unwrap().unwrap();
+    let a4 = stakes::hold(&pool, G, A, 10, 1).await.unwrap().unwrap();
+    stakes::refund(&pool, &[a3]).await.unwrap();
+    assert!(
+        !stakes::settle(&pool, G, &[a3, a4], &[(A, 20)])
+            .await
+            .unwrap()
+    );
+    assert_eq!(balance(A).await, 140);
+
+    // Startup returns everything still held.
+    members::add_balance(&pool, G, B, 5).await.unwrap();
+    stakes::hold(&pool, G, B, 5, 1).await.unwrap().unwrap();
+    assert_eq!(stakes::refund_all(&pool).await.unwrap(), (2, 15));
+    assert_eq!((balance(A).await, balance(B).await), (150, 5));
+    assert_eq!(stakes::refund_all(&pool).await.unwrap(), (0, 0));
+}

@@ -2,10 +2,8 @@ use std::time::Duration;
 
 use poise::CreateReply;
 use poise::serenity_prelude as serenity;
-use serenity::{
-    ButtonStyle, ComponentInteractionCollector, CreateActionRow, CreateAllowedMentions,
-    CreateButton, CreateInteractionResponse, CreateInteractionResponseMessage, User,
-};
+use serenity::{ButtonStyle, CreateActionRow, CreateAllowedMentions, CreateButton, User};
+use tokio::time::Instant;
 
 use super::economy::currency;
 use super::guild_id;
@@ -13,6 +11,7 @@ use super::shop::{autocomplete_item, autocomplete_owned};
 use crate::data::{Context, Error};
 use crate::db::shop::{self, Offer, TradeResult};
 use crate::error::bail;
+use crate::live::{self, LiveMessage, Presses};
 use crate::ui;
 
 /// How long the other member has to answer.
@@ -111,6 +110,7 @@ pub async fn trade(
     };
 
     let prefix = format!("{}:trade", ctx.id());
+    let mut presses = Presses::new(ctx, &format!("{prefix}:"));
     let buttons = vec![CreateActionRow::Buttons(vec![
         CreateButton::new(format!("{prefix}:accept"))
             .label("Accept")
@@ -133,24 +133,13 @@ pub async fn trade(
         )
         .await?;
 
+    let mut message = LiveMessage::sent(ctx, handle);
     let (author_id, member_id) = (author.id, member.id);
+    let deadline = Instant::now() + TRADE_TIMEOUT;
     loop {
-        let Some(press) = ComponentInteractionCollector::new(ctx)
-            .filter({
-                let prefix = prefix.clone();
-                move |p| p.data.custom_id.starts_with(&prefix)
-            })
-            .timeout(TRADE_TIMEOUT)
-            .await
-        else {
-            handle
-                .edit(
-                    ctx,
-                    CreateReply::default()
-                        .embed(summary("The offer expired."))
-                        .components(Vec::new()),
-                )
-                .await?;
+        let Some(press) = presses.until(deadline).await else {
+            let expired = summary("The offer expired.");
+            message.show(None, expired, Vec::new()).await?;
             return Ok(());
         };
 
@@ -161,16 +150,12 @@ pub async fn trade(
             press.user.id == member_id || press.user.id == author_id
         };
         if !allowed {
-            press
-                .create_response(
-                    ctx,
-                    CreateInteractionResponse::Message(
-                        CreateInteractionResponseMessage::new()
-                            .embed(ui::error("This trade isn't for you."))
-                            .ephemeral(true),
-                    ),
-                )
-                .await?;
+            let text = if press.user.id == author_id {
+                "Waiting for them to accept. Press Decline to cancel the offer."
+            } else {
+                "This trade isn't for you."
+            };
+            live::whisper(ctx, &press, ui::error(text)).await;
             continue;
         }
 
@@ -202,16 +187,7 @@ pub async fn trade(
         } else {
             summary("Declined.")
         };
-        press
-            .create_response(
-                ctx,
-                CreateInteractionResponse::UpdateMessage(
-                    CreateInteractionResponseMessage::new()
-                        .embed(result)
-                        .components(Vec::new()),
-                ),
-            )
-            .await?;
+        message.show(Some(press), result, Vec::new()).await?;
         return Ok(());
     }
 }

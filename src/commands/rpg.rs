@@ -5,8 +5,8 @@
 
 use std::time::Duration;
 
+use poise::CreateReply;
 use poise::serenity_prelude as serenity;
-use poise::{CreateReply, ReplyHandle};
 use serenity::{
     AutocompleteChoice, ButtonStyle, ComponentInteraction, ComponentInteractionCollector,
     CreateActionRow, CreateAutocompleteResponse, CreateButton, CreateEmbed,
@@ -21,6 +21,7 @@ use crate::data::{Context, Data, Error};
 use crate::db::members;
 use crate::db::rpg::{self as store, Character};
 use crate::error::bail;
+use crate::live::{self, LiveMessage, Presses};
 use crate::rpg::{self, Class, Kind, Monster, Stats, Zone};
 use crate::{ui, util};
 
@@ -80,8 +81,7 @@ fn stats_of(c: &Character) -> Stats {
 /// Applies the health and stamina regained since the character was last saved.
 fn refresh(c: &mut Character, now: i64) {
     let max_hp = stats_of(c).max_hp;
-    c.hp = rpg::hp_now(c.hp, c.hp_at, max_hp, now);
-    c.hp_at = now;
+    (c.hp, c.hp_at) = rpg::hp_now(c.hp, c.hp_at, max_hp, now);
     (c.stamina, c.stamina_at) = rpg::stamina_now(c.stamina, c.stamina_at, now);
 }
 
@@ -171,16 +171,23 @@ fn ready_to_fight(c: &Character, cost: i64) -> Result<(), Error> {
     Ok(())
 }
 
-/// Starts today's quest if the character doesn't have one yet.
-fn refresh_quest(c: &mut Character, now: i64) -> bool {
+/// Starts today's quest if the character doesn't have one yet. The quest is
+/// picked from the member and the day, so looking at it mid-fight (when it
+/// can't be saved yet) shows the same quest they'll get.
+fn refresh_quest(c: &mut Character, user_id: UserId, now: i64) -> bool {
     let today = rpg::day(now);
     if c.quest_day == today {
         return false;
     }
+    let mut rng = fastrand::Rng::with_seed(
+        user_id
+            .get()
+            .wrapping_add((today as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)),
+    );
     let zone = rpg::zone(c.zone);
-    let target = zone.monsters[fastrand::usize(..zone.monsters.len())];
+    let target = zone.monsters[rng.usize(..zone.monsters.len())];
     c.quest_target = Some(target.key.to_string());
-    c.quest_goal = fastrand::i64(3..=6);
+    c.quest_goal = rng.i64(3..=6);
     c.quest_progress = 0;
     c.quest_day = today;
     true
@@ -285,41 +292,9 @@ async fn update(
     Ok(())
 }
 
-async fn whisper(
-    ctx: Context<'_>,
-    press: &ComponentInteraction,
-    embed: CreateEmbed,
-) -> Result<(), Error> {
-    press
-        .create_response(
-            ctx,
-            CreateInteractionResponse::Message(
-                CreateInteractionResponseMessage::new()
-                    .embed(embed)
-                    .ephemeral(true),
-            ),
-        )
-        .await?;
-    Ok(())
-}
-
-/// Shows a message: as a button response, by editing it, or by sending it.
-async fn show<'a>(
-    ctx: Context<'a>,
-    handle: &mut Option<ReplyHandle<'a>>,
-    press: Option<ComponentInteraction>,
-    embed: CreateEmbed,
-    components: Vec<CreateActionRow>,
-) -> Result<(), Error> {
-    if let Some(press) = press {
-        return update(ctx, &press, embed, components).await;
-    }
-    let reply = CreateReply::default().embed(embed).components(components);
-    match handle {
-        Some(handle) => handle.edit(ctx, reply).await?,
-        None => *handle = Some(ctx.send(reply).await?),
-    }
-    Ok(())
+/// Answers a press with a message only the presser sees.
+async fn whisper(ctx: Context<'_>, press: &ComponentInteraction, embed: CreateEmbed) {
+    live::whisper(ctx, press, embed).await;
 }
 
 fn button(id: String, label: &str, emoji: &str, style: ButtonStyle) -> CreateButton {
@@ -360,7 +335,7 @@ async fn rpg_start(
     if let Some(mut c) = store::get(db, guild_id, ctx.author().id).await? {
         c.weapon = Some("rusty_blade".into());
         c.armor = Some("padded_vest".into());
-        refresh_quest(&mut c, now);
+        refresh_quest(&mut c, ctx.author().id, now);
         store::save(db, guild_id, ctx.author().id, &c).await?;
     }
     let skill = class.skill();
@@ -502,7 +477,13 @@ async fn rpg_retire(ctx: Context<'_>) -> Result<(), Error> {
         return Ok(());
     };
     let embed = if press.data.custom_id.ends_with(":yes") {
-        store::delete(&ctx.data().db, guild_id(ctx)?, author).await?;
+        let guild_id = guild_id(ctx)?;
+        // Hold the character while deleting it, so a fight can't start in between.
+        let Some(_busy) = Busy::claim(ctx.data(), guild_id, author) else {
+            let embed = ui::error("You're in the middle of a fight. Finish it first, then retire.");
+            return update(ctx, &press, embed, Vec::new()).await;
+        };
+        store::delete(&ctx.data().db, guild_id, author).await?;
         ui::success("Your character has retired. Start a new one with `/rpg start`.")
     } else {
         ui::info("Your character stays.")
@@ -536,7 +517,9 @@ async fn rpg_quest(ctx: Context<'_>) -> Result<(), Error> {
     let mut c = load_own(ctx).await?;
     let now = util::now();
     let guild_id = guild_id(ctx)?;
-    if refresh_quest(&mut c, now) && !ctx.data().rpg_is_busy(guild_id, ctx.author().id) {
+    if refresh_quest(&mut c, ctx.author().id, now)
+        && !ctx.data().rpg_is_busy(guild_id, ctx.author().id)
+    {
         store::save(&ctx.data().db, guild_id, ctx.author().id, &c).await?;
     }
     let Some((zone, monster)) = c.quest_target.as_deref().and_then(rpg::find_monster) else {
@@ -1113,7 +1096,7 @@ async fn rpg_explore(ctx: Context<'_>) -> Result<(), Error> {
     let guild_id = guild_id(ctx)?;
     let now = util::now();
     c.stamina -= rpg::EXPLORE_COST;
-    refresh_quest(&mut c, now);
+    refresh_quest(&mut c, ctx.author().id, now);
     let currency = currency(ctx).await?;
     let zone = rpg::zone(c.zone);
     let stats = stats_of(&c);
@@ -1187,7 +1170,6 @@ async fn rpg_explore(ctx: Context<'_>) -> Result<(), Error> {
             ))
         }
     };
-    c.hp_at = util::now();
     store::save(&data.db, guild_id, user_id, &c).await?;
     let embed = embed.title(title).footer(ui::footer(format!(
         "⚡ {}/{} stamina",
@@ -1392,36 +1374,46 @@ async fn solo_fight(
         )))
     };
 
-    let mut handle = None;
+    let mut message = LiveMessage::new(ctx);
+    let mut presses = Presses::new(ctx, &format!("{prefix}:"));
     let mut press: Option<ComponentInteraction> = None;
     // Some(true) won, Some(false) lost, None got away.
     let outcome = loop {
         let potion = best_potion(data, guild_id, user.id).await?;
         let rows = fight_buttons(&prefix, class, cooldown, potion, hp < me.max_hp);
-        show(ctx, &mut handle, press.take(), render(&foe, hp, &log), rows).await?;
+        message
+            .show(press.take(), render(&foe, hp, &log), rows)
+            .await?;
 
-        let author = user.id;
-        let Some(p) = ComponentInteractionCollector::new(ctx)
-            .filter({
-                let prefix = prefix.clone();
-                move |p| p.data.custom_id.starts_with(&prefix) && p.user.id == author
-            })
-            .timeout(TURN_TIMEOUT)
-            .await
-        else {
+        let deadline = Instant::now() + TURN_TIMEOUT;
+        let p = loop {
+            let Some(p) = presses.until(deadline).await else {
+                break None;
+            };
+            if p.user.id == user.id {
+                break Some(p);
+            }
+            let embed = ui::error("This isn't your fight. Find your own with `/rpg explore`.");
+            whisper(ctx, &p, embed).await;
+        };
+        let Some(p) = p else {
+            // Walking away isn't free: the monster gets a parting blow.
+            let (dmg, _) = rpg::roll_hit(foe.stats.attack, me.defense, 1.0, 0.0);
+            hp -= dmg;
             log.push(format!(
-                "You hesitate, and the {} loses interest.",
+                "⏳ You hesitate, and the {} lands a parting blow for **{dmg}**.",
+                monster.name
+            ));
+            if hp <= 0 {
+                break Some(false);
+            }
+            log.push(format!(
+                "The {} loses interest and wanders off.",
                 monster.name
             ));
             break None;
         };
-        let action = p
-            .data
-            .custom_id
-            .rsplit(':')
-            .next()
-            .unwrap_or_default()
-            .to_string();
+        let action = live::action(&p).to_string();
         press = Some(p);
         let mut stunned = false;
         match action.as_str() {
@@ -1555,7 +1547,7 @@ async fn solo_fight(
     .title(title.clone())
     .footer(ui::footer(format!("⚡ {}/{} stamina", c.stamina, rpg::MAX_STAMINA)));
     store::save(&data.db, guild_id, user.id, &c).await?;
-    show(ctx, &mut handle, press, embed, Vec::new()).await
+    message.show(press, embed, Vec::new()).await
 }
 
 // --- Boss raids ------------------------------------------------------------------------
@@ -1681,45 +1673,19 @@ async fn rpg_boss(ctx: Context<'_>) -> Result<(), Error> {
         ui::timestamp(starts, 'R'),
         host.display_name()
     );
-    let mut handle = None;
-    show(
-        ctx,
-        &mut handle,
-        None,
-        lobby(&heroes, &lobby_status),
-        lobby_buttons.clone(),
-    )
-    .await?;
+    let mut message = LiveMessage::new(ctx);
+    let mut presses = Presses::new(ctx, &format!("{prefix}:"));
+    message
+        .show(None, lobby(&heroes, &lobby_status), lobby_buttons.clone())
+        .await?;
 
     let deadline = Instant::now() + LOBBY_TIME;
     let mut press: Option<ComponentInteraction> = None;
     loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            break;
-        }
-        let Some(p) = ComponentInteractionCollector::new(ctx)
-            .filter({
-                let prefix = format!("{prefix}:");
-                move |p| {
-                    p.data.custom_id.starts_with(&prefix)
-                        && ["join", "leave", "start"]
-                            .iter()
-                            .any(|a| p.data.custom_id.ends_with(&format!(":{a}")))
-                }
-            })
-            .timeout(left)
-            .await
-        else {
+        let Some(p) = presses.until(deadline).await else {
             break;
         };
-        let action = p
-            .data
-            .custom_id
-            .rsplit(':')
-            .next()
-            .unwrap_or_default()
-            .to_string();
+        let action = live::action(&p).to_string();
         let in_party = heroes.iter().position(|h| h.user.id == p.user.id);
         match action.as_str() {
             "start" if p.user.id == host.id => {
@@ -1732,31 +1698,26 @@ async fn rpg_boss(ctx: Context<'_>) -> Result<(), Error> {
                     &p,
                     ui::error(format!("Only {} can start the fight.", host.display_name())),
                 )
-                .await?;
+                .await;
             }
             "leave" => match in_party {
                 Some(0) => {
-                    whisper(ctx, &p, ui::error("You're leading this fight. Wait for it to start, or let the lobby run out.")).await?;
+                    whisper(ctx, &p, ui::error("You're leading this fight. Wait for it to start, or let the lobby run out.")).await;
                 }
                 Some(i) => {
                     heroes.remove(i);
-                    update(
-                        ctx,
-                        &p,
-                        lobby(&heroes, &lobby_status),
-                        lobby_buttons.clone(),
-                    )
-                    .await?;
+                    let embed = lobby(&heroes, &lobby_status);
+                    message.show(Some(p), embed, lobby_buttons.clone()).await?;
                 }
-                None => whisper(ctx, &p, ui::error("You're not in this party.")).await?,
+                None => whisper(ctx, &p, ui::error("You're not in this party.")).await,
             },
-            _ => {
+            "join" => {
                 if in_party.is_some() {
-                    whisper(ctx, &p, ui::info("You're already in the party.")).await?;
+                    whisper(ctx, &p, ui::info("You're already in the party.")).await;
                     continue;
                 }
                 if heroes.len() >= rpg::MAX_PARTY {
-                    whisper(ctx, &p, ui::error("The party is full.")).await?;
+                    whisper(ctx, &p, ui::error("The party is full.")).await;
                     continue;
                 }
                 let Some(c) = load(data, guild_id, p.user.id).await? else {
@@ -1765,11 +1726,11 @@ async fn rpg_boss(ctx: Context<'_>) -> Result<(), Error> {
                         &p,
                         ui::error("You need a character first. Create one with `/rpg start`."),
                     )
-                    .await?;
+                    .await;
                     continue;
                 };
                 if let Some(problem) = boss_entry_problem(&c, zone_index) {
-                    whisper(ctx, &p, ui::error(problem)).await?;
+                    whisper(ctx, &p, ui::error(problem)).await;
                     continue;
                 }
                 let Some(busy) = Busy::claim(data, guild_id, p.user.id) else {
@@ -1778,7 +1739,7 @@ async fn rpg_boss(ctx: Context<'_>) -> Result<(), Error> {
                         &p,
                         ui::error("You're in the middle of a fight. Finish it first."),
                     )
-                    .await?;
+                    .await;
                     continue;
                 };
                 heroes.push(Hero {
@@ -1790,14 +1751,10 @@ async fn rpg_boss(ctx: Context<'_>) -> Result<(), Error> {
                     choice: None,
                     _busy: busy,
                 });
-                update(
-                    ctx,
-                    &p,
-                    lobby(&heroes, &lobby_status),
-                    lobby_buttons.clone(),
-                )
-                .await?;
+                let embed = lobby(&heroes, &lobby_status);
+                message.show(Some(p), embed, lobby_buttons.clone()).await?;
             }
+            _ => live::acknowledge(ctx, &p).await,
         }
     }
 
@@ -1840,39 +1797,39 @@ async fn rpg_boss(ctx: Context<'_>) -> Result<(), Error> {
         }
         let rows = boss_buttons(&prefix);
         let status = "Everyone, choose your move.";
-        show(
-            ctx,
-            &mut handle,
-            press.take(),
-            render(&foe, &heroes, &log, status, round),
-            rows.clone(),
-        )
-        .await?;
+        message
+            .show(
+                press.take(),
+                render(&foe, &heroes, &log, status, round),
+                rows.clone(),
+            )
+            .await?;
 
         // Collect a move from every standing hero, or until time runs out.
         let deadline = Instant::now() + ROUND_TIME;
         while heroes.iter().any(|h| !h.down() && h.choice.is_none()) {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                break;
-            }
-            let Some(p) = ComponentInteractionCollector::new(ctx)
-                .filter({
-                    let prefix = format!("{prefix}:act:");
-                    move |p| p.data.custom_id.starts_with(&prefix)
-                })
-                .timeout(left)
-                .await
-            else {
+            let Some(p) = presses.until(deadline).await else {
                 break;
             };
+            if !p.data.custom_id.starts_with(&format!("{prefix}:act:")) {
+                // A late press on the lobby.
+                if live::action(&p) == "join" {
+                    let embed = ui::error(
+                        "This fight has already started. Gather your own party with `/rpg boss`.",
+                    );
+                    whisper(ctx, &p, embed).await;
+                } else {
+                    live::acknowledge(ctx, &p).await;
+                }
+                continue;
+            }
             let Some(hero) = heroes.iter_mut().find(|h| h.user.id == p.user.id) else {
                 whisper(
                     ctx,
                     &p,
                     ui::error("You're not in this fight. Start your own with `/rpg boss`."),
                 )
-                .await?;
+                .await;
                 continue;
             };
             if hero.down() {
@@ -1881,16 +1838,10 @@ async fn rpg_boss(ctx: Context<'_>) -> Result<(), Error> {
                     &p,
                     ui::error("You're knocked out. Your friends will have to finish this."),
                 )
-                .await?;
+                .await;
                 continue;
             }
-            let action = p
-                .data
-                .custom_id
-                .rsplit(':')
-                .next()
-                .unwrap_or_default()
-                .to_string();
+            let action = live::action(&p).to_string();
             if action == "skill" && hero.cooldown > 0 {
                 whisper(
                     ctx,
@@ -1901,22 +1852,23 @@ async fn rpg_boss(ctx: Context<'_>) -> Result<(), Error> {
                         ui::plural(hero.cooldown as i64, "round")
                     )),
                 )
-                .await?;
+                .await;
                 continue;
             }
-            if action == "potion" && best_potion(data, guild_id, hero.user.id).await?.is_none() {
-                whisper(ctx, &p, ui::error("You don't have any potions.")).await?;
-                continue;
+            if action == "potion" {
+                if hero.c.hp >= hero.stats.max_hp {
+                    whisper(ctx, &p, ui::error("You're already at full health.")).await;
+                    continue;
+                }
+                if best_potion(data, guild_id, hero.user.id).await?.is_none() {
+                    whisper(ctx, &p, ui::error("You don't have any potions.")).await;
+                    continue;
+                }
             }
             hero.choice = Some(action);
             let status = "Everyone, choose your move.";
-            update(
-                ctx,
-                &p,
-                render(&foe, &heroes, &log, status, round),
-                rows.clone(),
-            )
-            .await?;
+            let embed = render(&foe, &heroes, &log, status, round);
+            message.show(Some(p), embed, rows.clone()).await?;
         }
 
         // Heroes act in order, then the boss answers.
@@ -2139,7 +2091,7 @@ async fn rpg_boss(ctx: Context<'_>) -> Result<(), Error> {
         hero.c.hp_at = now;
         store::save(&data.db, guild_id, hero.user.id, &hero.c).await?;
     }
-    show(ctx, &mut handle, press, embed, Vec::new()).await
+    message.show(press, embed, Vec::new()).await
 }
 
 fn boss_buttons(prefix: &str) -> Vec<CreateActionRow> {
@@ -2150,4 +2102,75 @@ fn boss_buttons(prefix: &str) -> Vec<CreateActionRow> {
         button(id("potion"), "Potion", "🧪", ButtonStyle::Secondary),
         button(id("guard"), "Guard", "🛡️", ButtonStyle::Secondary),
     ])]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn character() -> Character {
+        Character {
+            class: "warrior".into(),
+            level: 3,
+            xp: 50,
+            hp: 40,
+            hp_at: 0,
+            stamina: 5,
+            stamina_at: 0,
+            zone: 0,
+            cleared: 0,
+            weapon: None,
+            armor: None,
+            kills: 0,
+            bosses: 0,
+            deaths: 0,
+            quest_target: None,
+            quest_goal: 0,
+            quest_progress: 0,
+            quest_day: 0,
+            created_at: 0,
+        }
+    }
+
+    #[test]
+    fn daily_quest_is_stable() {
+        let user = UserId::new(42);
+        let now = 400 * 86_400 + 100;
+        let (mut a, mut b) = (character(), character());
+        assert!(refresh_quest(&mut a, user, now));
+        assert!(refresh_quest(&mut b, user, now + 3_600));
+        assert_eq!(
+            (&a.quest_target, a.quest_goal),
+            (&b.quest_target, b.quest_goal)
+        );
+        assert!((3..=6).contains(&a.quest_goal));
+        // Same day: nothing changes, progress is kept.
+        a.quest_progress = 2;
+        assert!(!refresh_quest(&mut a, user, now + 60));
+        assert_eq!(a.quest_progress, 2);
+        // A new day brings a fresh quest.
+        assert!(refresh_quest(&mut a, user, now + 86_400));
+        assert_eq!(a.quest_progress, 0);
+    }
+
+    #[test]
+    fn kills_count_toward_the_quest_once() {
+        let mut c = character();
+        c.quest_target = Some("slime".into());
+        c.quest_goal = 2;
+        assert_eq!(count_kill(&mut c, "wolf"), None);
+        assert_eq!(count_kill(&mut c, "slime"), None);
+        assert!(count_kill(&mut c, "slime").is_some());
+        // Finished quests pay out only once.
+        assert_eq!(count_kill(&mut c, "slime"), None);
+        assert_eq!((c.kills, c.quest_progress), (4, 2));
+    }
+
+    #[test]
+    fn knockouts_cost_a_tenth_of_progress() {
+        let mut c = character();
+        let lost = knock_out(&mut c);
+        assert_eq!((lost, c.xp, c.deaths), (5, 45, 1));
+        assert_eq!(c.hp, stats_of(&c).max_hp * REVIVE_PERCENT / 100);
+    }
 }

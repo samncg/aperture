@@ -14,6 +14,7 @@ use crate::data::{Context, Error};
 use crate::db;
 use crate::error::bail;
 use crate::levels::level_for_points;
+use crate::live;
 use crate::ui;
 
 const HELP_TIMEOUT: Duration = Duration::from_secs(300);
@@ -268,12 +269,8 @@ pub async fn help(
             .await?;
     }
 
-    handle
-        .edit(
-            ctx,
-            CreateReply::default().embed(current).components(Vec::new()),
-        )
-        .await?;
+    let closed = CreateReply::default().embed(current).components(Vec::new());
+    live::close(ctx, &handle, closed).await;
     Ok(())
 }
 

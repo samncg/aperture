@@ -4,23 +4,23 @@
 
 use std::time::Duration;
 
+use poise::CreateReply;
 use poise::serenity_prelude as serenity;
-use poise::{CreateReply, ReplyHandle};
 use serenity::{
-    ButtonStyle, ComponentInteraction, ComponentInteractionCollector, CreateActionRow,
-    CreateAllowedMentions, CreateButton, CreateEmbed, CreateInteractionResponse,
-    CreateInteractionResponseMessage, User, UserId,
+    ButtonStyle, ComponentInteraction, CreateActionRow, CreateAllowedMentions, CreateButton,
+    CreateEmbed, User, UserId,
 };
 use tokio::time::Instant;
 
 use super::economy::currency;
-use super::games::MAX_BET;
+use super::games::{MAX_BET, Stakes};
 use super::guild_id;
 use super::party::Hand;
 use crate::data::{Context, Error};
 use crate::db::duels::{self, Outcome};
 use crate::db::members;
 use crate::error::bail;
+use crate::live::{self, LiveMessage, Presses};
 use crate::ui;
 
 /// How long the challenged member has to answer.
@@ -106,7 +106,9 @@ struct Match<'a> {
     bet: i64,
     currency: String,
     prefix: String,
-    handle: Option<ReplyHandle<'a>>,
+    message: LiveMessage<'a>,
+    presses: Presses,
+    stakes: Stakes,
 }
 
 impl<'a> Match<'a> {
@@ -157,6 +159,7 @@ impl<'a> Match<'a> {
             }
         }
 
+        let prefix = format!("{}:duel", ctx.id());
         let mut m = Match {
             ctx,
             game,
@@ -164,8 +167,10 @@ impl<'a> Match<'a> {
             vs_bot,
             bet,
             currency,
-            prefix: format!("{}:duel", ctx.id()),
-            handle: None,
+            presses: Presses::new(ctx, &format!("{prefix}:")),
+            prefix,
+            message: LiveMessage::new(ctx),
+            stakes: Stakes::new(ctx)?,
         };
         if vs_bot {
             return Ok(Some((m, None)));
@@ -208,29 +213,23 @@ impl<'a> Match<'a> {
                     .components(buttons),
             )
             .await?;
+        m.message = LiveMessage::sent(ctx, handle);
 
+        let deadline = Instant::now() + CHALLENGE_TIMEOUT;
         loop {
-            let Some(press) = ComponentInteractionCollector::new(ctx)
-                .filter({
-                    let accept = format!("{}:accept", m.prefix);
-                    let decline = format!("{}:decline", m.prefix);
-                    move |p| p.data.custom_id == accept || p.data.custom_id == decline
-                })
-                .timeout(CHALLENGE_TIMEOUT)
-                .await
-            else {
-                handle
-                    .edit(
-                        ctx,
-                        CreateReply::default()
-                            .content("")
-                            .embed(invite("Nobody answered, so the challenge expired."))
-                            .components(Vec::new()),
-                    )
-                    .await?;
+            let Some(press) = m.presses.until(deadline).await else {
+                let expired = invite("Nobody answered, so the challenge expired.");
+                m.message.show(None, expired, Vec::new()).await?;
                 return Ok(None);
             };
-            let accepting = press.data.custom_id.ends_with(":accept");
+            let accepting = match live::action(&press) {
+                "accept" => true,
+                "decline" => false,
+                _ => {
+                    live::acknowledge(ctx, &press).await;
+                    continue;
+                }
+            };
             let user = press.user.id;
             if user != opponent.id && !(user == author.id && !accepting) {
                 let text = if user == author.id {
@@ -238,7 +237,7 @@ impl<'a> Match<'a> {
                 } else {
                     "This challenge isn't for you. Start your own with `/duel`."
                 };
-                deny(ctx, &press, text).await?;
+                deny(ctx, &press, text).await;
                 continue;
             }
             if !accepting {
@@ -247,40 +246,33 @@ impl<'a> Match<'a> {
                 } else {
                     format!("**{}** cancelled the challenge.", author.display_name())
                 };
-                update(ctx, &press, invite(&status), Vec::new()).await?;
+                m.message
+                    .show(Some(press), invite(&status), Vec::new())
+                    .await?;
                 return Ok(None);
             }
             if bet > 0 {
-                if members::try_spend(db, guild_id, author.id, bet)
-                    .await?
-                    .is_none()
-                {
+                if !m.stakes.take(author.id, bet).await? {
                     let status = format!(
                         "Cancelled: **{}** can't cover the bet anymore.",
                         author.display_name()
                     );
-                    update(ctx, &press, invite(&status), Vec::new()).await?;
+                    m.message
+                        .show(Some(press), invite(&status), Vec::new())
+                        .await?;
                     return Ok(None);
                 }
-                if members::try_spend(db, guild_id, opponent.id, bet)
-                    .await?
-                    .is_none()
-                {
-                    members::add_balance(db, guild_id, author.id, bet).await?;
+                if !m.stakes.take(opponent.id, bet).await? {
+                    m.stakes.refund().await?;
                     let wallet = members::get(db, guild_id, opponent.id).await?.balance;
-                    deny(
-                        ctx,
-                        &press,
-                        &format!(
-                            "You can't cover that bet. Your wallet has **{}**.",
-                            ui::money(wallet, &m.currency)
-                        ),
-                    )
-                    .await?;
+                    let text = format!(
+                        "You can't cover that bet. Your wallet has **{}**.",
+                        ui::money(wallet, &m.currency)
+                    );
+                    deny(ctx, &press, &text).await;
                     continue;
                 }
             }
-            m.handle = Some(handle);
             return Ok(Some((m, Some(press))));
         }
     }
@@ -293,48 +285,30 @@ impl<'a> Match<'a> {
         embed: CreateEmbed,
         components: Vec<CreateActionRow>,
     ) -> Result<(), Error> {
-        if let Some(press) = press {
-            return update(self.ctx, &press, embed, components).await;
-        }
-        let reply = CreateReply::default()
-            .content("")
-            .embed(embed)
-            .components(components);
-        match &self.handle {
-            Some(handle) => handle.edit(self.ctx, reply).await?,
-            None => self.handle = Some(self.ctx.send(reply).await?),
-        }
-        Ok(())
+        self.message.show(press, embed, components).await
     }
 
     /// Waits for a player to press one of the game's buttons. Anyone else is
     /// told politely that it isn't their game.
-    async fn next_press(&self, timeout: Duration) -> Result<Option<ComponentInteraction>, Error> {
+    async fn next_press(&mut self, timeout: Duration) -> Option<ComponentInteraction> {
         let deadline = Instant::now() + timeout;
+        let moves = format!("{}:m:", self.prefix);
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Ok(None);
+            let press = self.presses.until(deadline).await?;
+            if !press.data.custom_id.starts_with(&moves) {
+                // A late press on the challenge's buttons.
+                live::acknowledge(self.ctx, &press).await;
+                continue;
             }
-            let Some(press) = ComponentInteractionCollector::new(self.ctx)
-                .filter({
-                    let prefix = format!("{}:m:", self.prefix);
-                    move |p| p.data.custom_id.starts_with(&prefix)
-                })
-                .timeout(left)
-                .await
-            else {
-                return Ok(None);
-            };
             if self.seat(press.user.id).is_some() {
-                return Ok(Some(press));
+                return Some(press);
             }
             deny(
                 self.ctx,
                 &press,
                 "You're not in this game. Start your own with `/duel`.",
             )
-            .await?;
+            .await;
         }
     }
 
@@ -361,101 +335,59 @@ impl<'a> Match<'a> {
                 ui::money(self.bet * 2, &self.currency)
             ));
         }
-        parts.push(format!("{} seconds per move", MOVE_TIMEOUT.as_secs()));
+        if self.game == Game::QuickDraw {
+            parts.push("Draw too early and you lose".to_string());
+        } else {
+            parts.push(format!("{} seconds per move", MOVE_TIMEOUT.as_secs()));
+        }
         ui::footer(parts.join(" · "))
     }
 
     /// Pays out and records the result. Returns the line announcing it.
-    async fn settle(&self, winner: Option<usize>) -> Result<String, Error> {
+    async fn settle(&mut self, winner: Option<usize>) -> Result<String, Error> {
         let guild_id = guild_id(self.ctx)?;
         let db = &self.ctx.data().db;
         let game = self.game.key();
-        match winner {
-            Some(w) => {
-                if self.bet > 0 {
-                    members::add_balance(db, guild_id, self.players[w].id, self.bet * 2).await?;
+        let ids = [self.players[0].id, self.players[1].id];
+        if self.bet > 0 {
+            let payouts = match winner {
+                Some(w) => vec![(ids[w], self.bet * 2)],
+                None => vec![(ids[0], self.bet), (ids[1], self.bet)],
+            };
+            self.stakes.pay(&payouts).await?;
+        }
+        if !self.vs_bot {
+            match winner {
+                Some(w) => {
+                    duels::record(db, guild_id, ids[w], game, Outcome::Win).await?;
+                    duels::record(db, guild_id, ids[1 - w], game, Outcome::Loss).await?;
                 }
-                if !self.vs_bot {
-                    duels::record(db, guild_id, self.players[w].id, game, Outcome::Win).await?;
-                    duels::record(db, guild_id, self.players[1 - w].id, game, Outcome::Loss)
-                        .await?;
-                }
-                Ok(if self.bet > 0 {
-                    format!(
-                        "🏆 **{}** wins and takes **{}**.",
-                        self.name(w),
-                        ui::money(self.bet * 2, &self.currency)
-                    )
-                } else {
-                    format!("🏆 **{}** wins.", self.name(w))
-                })
-            }
-            None => {
-                if self.bet > 0 {
-                    for player in &self.players {
-                        members::add_balance(db, guild_id, player.id, self.bet).await?;
+                None => {
+                    for id in ids {
+                        duels::record(db, guild_id, id, game, Outcome::Draw).await?;
                     }
                 }
-                if !self.vs_bot {
-                    for player in &self.players {
-                        duels::record(db, guild_id, player.id, game, Outcome::Draw).await?;
-                    }
-                }
-                Ok(if self.bet > 0 {
-                    "🤝 It's a draw. Both bets are returned.".to_string()
-                } else {
-                    "🤝 It's a draw.".to_string()
-                })
             }
         }
+        Ok(match (winner, self.bet > 0) {
+            (Some(w), true) => format!(
+                "🏆 **{}** wins and takes **{}**.",
+                self.name(w),
+                ui::money(self.bet * 2, &self.currency)
+            ),
+            (Some(w), false) => format!("🏆 **{}** wins.", self.name(w)),
+            (None, true) => "🤝 It's a draw. Both bets are returned.".to_string(),
+            (None, false) => "🤝 It's a draw.".to_string(),
+        })
     }
 }
 
-async fn update(
-    ctx: Context<'_>,
-    press: &ComponentInteraction,
-    embed: CreateEmbed,
-    components: Vec<CreateActionRow>,
-) -> Result<(), Error> {
-    press
-        .create_response(
-            ctx,
-            CreateInteractionResponse::UpdateMessage(
-                CreateInteractionResponseMessage::new()
-                    .embed(embed)
-                    .components(components),
-            ),
-        )
-        .await?;
-    Ok(())
+async fn deny(ctx: Context<'_>, press: &ComponentInteraction, text: &str) {
+    live::whisper(ctx, press, ui::error(text)).await;
 }
 
-async fn deny(ctx: Context<'_>, press: &ComponentInteraction, text: &str) -> Result<(), Error> {
-    press
-        .create_response(
-            ctx,
-            CreateInteractionResponse::Message(
-                CreateInteractionResponseMessage::new()
-                    .embed(ui::error(text))
-                    .ephemeral(true),
-            ),
-        )
-        .await?;
-    Ok(())
-}
-
-async fn note(ctx: Context<'_>, press: &ComponentInteraction, text: &str) -> Result<(), Error> {
-    press
-        .create_response(
-            ctx,
-            CreateInteractionResponse::Message(
-                CreateInteractionResponseMessage::new()
-                    .embed(ui::info(text))
-                    .ephemeral(true),
-            ),
-        )
-        .await?;
-    Ok(())
+async fn note(ctx: Context<'_>, press: &ComponentInteraction, text: &str) {
+    live::whisper(ctx, press, ui::info(text)).await;
 }
 
 /// How a board game ended.
@@ -653,7 +585,7 @@ async fn duel_tictactoe(
         let rows = ttt_rows(&m, &board, None, true);
         m.show(press.take(), embed(&m, status), rows).await?;
 
-        let Some(p) = m.next_press(MOVE_TIMEOUT).await? else {
+        let Some(p) = m.next_press(MOVE_TIMEOUT).await else {
             break End::TimedOut(turn);
         };
         let seat = m.seat(p.user.id).unwrap_or(0);
@@ -669,14 +601,14 @@ async fn duel_tictactoe(
             break End::Resigned(seat);
         }
         if seat != turn {
-            deny(ctx, &p, "It's not your turn.").await?;
+            deny(ctx, &p, "It's not your turn.").await;
             continue;
         }
         let Ok(cell) = action.parse::<usize>() else {
             continue;
         };
         if cell >= 9 || board[cell] != 0 {
-            deny(ctx, &p, "That square is taken.").await?;
+            deny(ctx, &p, "That square is taken.").await;
             continue;
         }
         board[cell] = mark_of(turn);
@@ -944,7 +876,7 @@ async fn duel_connect4(
         let rows = c4_rows(&m, &grid, true);
         m.show(press.take(), embed(&m, &grid, status), rows).await?;
 
-        let Some(p) = m.next_press(MOVE_TIMEOUT).await? else {
+        let Some(p) = m.next_press(MOVE_TIMEOUT).await else {
             break End::TimedOut(turn);
         };
         let seat = m.seat(p.user.id).unwrap_or(0);
@@ -960,14 +892,14 @@ async fn duel_connect4(
             break End::Resigned(seat);
         }
         if seat != turn {
-            deny(ctx, &p, "It's not your turn.").await?;
+            deny(ctx, &p, "It's not your turn.").await;
             continue;
         }
         let Some(col) = action.parse::<usize>().ok().filter(|&c| c < COLS) else {
             continue;
         };
         if c4_drop(&mut grid, col, piece_of(turn)).is_none() {
-            deny(ctx, &p, "That column is full.").await?;
+            deny(ctx, &p, "That column is full.").await;
             continue;
         }
         press = Some(p);
@@ -1066,7 +998,7 @@ async fn duel_rps(
         m.show(press.take(), embed(&m, score, &history, &status), rows)
             .await?;
         loop {
-            let Some(p) = m.next_press(MOVE_TIMEOUT).await? else {
+            let Some(p) = m.next_press(MOVE_TIMEOUT).await else {
                 // Whoever didn't pick forfeits; if neither did, it's a draw.
                 let result = match (picks[0], picks[1]) {
                     (Some(_), None) => Some(0),
@@ -1098,7 +1030,7 @@ async fn duel_rps(
                         m.name(1 - seat)
                     ),
                 )
-                .await?;
+                .await;
                 continue;
             }
             picks[seat] = Some(hand);
@@ -1113,7 +1045,7 @@ async fn duel_rps(
                         m.name(1 - seat)
                     ),
                 )
-                .await?;
+                .await;
                 let status = format!(
                     "**Round {round}.** ✅ **{}** has picked. Waiting for **{}**…",
                     m.name(seat),
@@ -1195,7 +1127,7 @@ async fn duel_quickdraw(
 
     // Before the signal, any press is a foul.
     let wait = Duration::from_millis(fastrand::u64(2_500..=7_000));
-    if let Some(p) = m.next_press(wait).await? {
+    if let Some(p) = m.next_press(wait).await {
         let fouled = m.seat(p.user.id).unwrap_or(0);
         let line = m.settle(Some(1 - fouled)).await?;
         let status = format!("💨 **{}** drew too early!\n{line}", m.name(fouled));
@@ -1207,7 +1139,7 @@ async fn duel_quickdraw(
     let signal = embed(&m, "💥 **DRAW!**");
     m.show(None, signal, rows).await?;
     let fired = Instant::now();
-    let Some(p) = m.next_press(Duration::from_secs(10)).await? else {
+    let Some(p) = m.next_press(Duration::from_secs(10)).await else {
         let line = m.settle(None).await?;
         let embed = embed(&m, &format!("Nobody drew.\n{line}"));
         return m.show(None, embed, Vec::new()).await;
