@@ -2,7 +2,7 @@
 name = "aperture"
 version = "1.0.0"
 edition = "2024"
-description = "An all-in-one Discord bot: moderation, protection, tickets, economy, levels, music and community tools"
+description = "An all-in-one Discord bot: moderation, protection, tickets, economy, games, an RPG, levels, music and community tools"
 repository = "https://github.com/samncg/aperture"
 homepage = "https://ncgg.dev/aperture"
 publish = false

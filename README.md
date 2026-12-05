@@ -280,6 +280,7 @@ Welcomes, role panels, giveaways, polls, suggestions, starboard, birthdays, coun
 **General**
 - `/help` lets you browse commands by category, and `/help command:` explains one command, its options and who can use it.
 - `/userinfo`, `/serverinfo`, `/roleinfo`, `/avatar` and `/ping`, plus the **User info** right-click action
+- `/botinfo` shows the bot's version, uptime, latency, how many servers and members it serves, and links to the website, source code and an invite
 
 **Settings**
 - `/setup` is a menu for the essentials: logs, welcome, goodbye, auto-role, raid protection, level-ups, starboard, suggestions, birthdays and appeals.

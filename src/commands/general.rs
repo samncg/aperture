@@ -4,7 +4,7 @@ use poise::CreateReply;
 use poise::serenity_prelude as serenity;
 use serenity::{
     AutocompleteChoice, ComponentInteractionCollector, ComponentInteractionDataKind,
-    CreateActionRow, CreateAutocompleteResponse, CreateEmbed, CreateEmbedAuthor,
+    CreateActionRow, CreateAutocompleteResponse, CreateButton, CreateEmbed, CreateEmbedAuthor,
     CreateInteractionResponse, CreateInteractionResponseMessage, CreateSelectMenu,
     CreateSelectMenuKind, CreateSelectMenuOption, Permissions, PremiumTier, Role, RoleId, User,
 };
@@ -271,6 +271,101 @@ pub async fn help(
 
     let closed = CreateReply::default().embed(current).components(Vec::new());
     live::close(ctx, &handle, closed).await;
+    Ok(())
+}
+
+/// The permissions the invite link asks for: everything the README's setup
+/// steps list.
+const INVITE_PERMISSIONS: u64 = 1_134_159_981_782;
+
+/// Show what Aperture is, how it's running and where to find it
+#[poise::command(slash_command, category = "General")]
+pub async fn botinfo(ctx: Context<'_>) -> Result<(), Error> {
+    let bot = ctx.cache().current_user().clone();
+    let (servers, members) = {
+        let cache = ctx.cache();
+        let guilds = cache.guilds();
+        let members: u64 = guilds
+            .iter()
+            .filter_map(|id| cache.guild(*id).map(|g| g.member_count))
+            .sum();
+        (guilds.len(), members)
+    };
+    // Counted like /help and the website: each subcommand and menu action is one.
+    let commands: usize = ctx
+        .framework()
+        .options()
+        .commands
+        .iter()
+        .map(|c| c.subcommands.len().max(1))
+        .sum();
+    let latency = ctx.ping().await;
+    let latency = if latency.is_zero() {
+        "Settling".to_string()
+    } else {
+        format!("{} ms", latency.as_millis())
+    };
+    // Who runs this copy, and whether others can invite it. Optional: the
+    // rest of the card works without it.
+    let app = ctx.http().get_current_application_info().await.ok();
+    let owner = app.as_ref().and_then(|app| match (&app.team, &app.owner) {
+        (Some(team), _) => Some(format!("**{}**", team.name)),
+        (None, Some(owner)) => Some(format!("<@{}>", owner.id)),
+        (None, None) => None,
+    });
+    let invite = app.as_ref().filter(|app| app.bot_public).map(|app| {
+        app.custom_install_url.clone().unwrap_or_else(|| {
+            let permissions = app
+                .install_params
+                .as_ref()
+                .map_or(INVITE_PERMISSIONS, |p| p.permissions.bits());
+            format!(
+                "https://discord.com/oauth2/authorize?client_id={}&scope=bot+applications.commands&permissions={permissions}",
+                app.id
+            )
+        })
+    });
+
+    let mut embed = CreateEmbed::new()
+        .colour(ui::NEUTRAL)
+        .author(CreateEmbedAuthor::new(bot.display_name()).icon_url(bot.face()))
+        .thumbnail(bot.face())
+        .description(
+            "An all-in-one Discord bot: moderation, raid protection, tickets, an economy with \
+             games, duels with friends, an RPG, levels, music and community tools. Open source \
+             and self-hosted.\n\nRun `/help` to see everything it can do.",
+        )
+        .field("Version", env!("CARGO_PKG_VERSION"), true)
+        .field(
+            "Online since",
+            ui::timestamp(ctx.data().started_at, 'R'),
+            true,
+        )
+        .field("Latency", latency, true)
+        .field("Servers", ui::num(servers as i64), true)
+        .field("Members", ui::num(members as i64), true)
+        .field("Commands", ui::num(commands as i64), true);
+    if let Some(owner) = owner {
+        embed = embed.field("Run by", owner, true);
+    }
+    let embed = embed.footer(ui::footer(format!(
+        "Built in Rust with serenity and poise · ID {}",
+        bot.id
+    )));
+
+    let mut links = vec![
+        CreateButton::new_link(env!("CARGO_PKG_HOMEPAGE")).label("Website"),
+        CreateButton::new_link(env!("CARGO_PKG_REPOSITORY")).label("Source code"),
+    ];
+    if let Some(invite) = invite {
+        links.push(CreateButton::new_link(invite).label("Invite"));
+    }
+    ctx.send(
+        CreateReply::default()
+            .embed(embed)
+            .components(vec![CreateActionRow::Buttons(links)]),
+    )
+    .await?;
     Ok(())
 }
 

@@ -20,6 +20,8 @@ pub struct Data {
     pub db: SqlitePool,
     /// Shared HTTP client for avatars, music and Spotify lookups.
     pub http_client: reqwest::Client,
+    /// Unix time the bot started, for /botinfo.
+    pub started_at: i64,
     state: Arc<State>,
 }
 
@@ -90,6 +92,7 @@ impl Data {
         Self {
             db,
             http_client: reqwest::Client::new(),
+            started_at: crate::util::now(),
             state: Arc::default(),
         }
     }

@@ -61,6 +61,7 @@ pub fn all() -> Vec<poise::Command<Data, Error>> {
     vec![
         // General
         general::help(),
+        general::botinfo(),
         general::ping(),
         general::userinfo(),
         general::serverinfo(),
