@@ -28,7 +28,9 @@ use crate::data::Data;
 
 #[tokio::main]
 async fn main() {
-    dotenvy::dotenv().ok();
+    // A line .env can't read stops loading there, so every setting after it
+    // would be silently ignored. Say so once logging is up.
+    let env_file = dotenvy::dotenv();
 
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -36,6 +38,17 @@ async fn main() {
                 .unwrap_or_else(|_| EnvFilter::new("info,serenity=warn")),
         )
         .init();
+
+    match env_file {
+        // Name only the setting: the value may be a secret.
+        Err(dotenvy::Error::LineParse(line, _)) => error!(
+            "Couldn't read the {} line in .env, so it and every line after it were skipped. \
+             Put values with backslashes, like Windows paths, in single quotes: NAME='C:\\folder\\file.exe'",
+            line.split('=').next().unwrap_or_default().trim()
+        ),
+        Err(e) if !e.not_found() => error!("Couldn't read .env: {e}"),
+        _ => {}
+    }
 
     let Some(token) = util::env_var("DISCORD_TOKEN") else {
         error!("DISCORD_TOKEN is not set. Copy .env.example to .env and paste your bot token.");
@@ -187,4 +200,30 @@ fn dev_guild_id() -> Option<GuildId> {
         .and_then(|id| id.parse::<u64>().ok())
         .filter(|id| *id != 0)
         .map(GuildId::new)
+}
+
+#[cfg(test)]
+mod tests {
+    /// Every line of the example config must load, and a quoted Windows path
+    /// must come through unchanged.
+    #[test]
+    fn env_example_loads() {
+        let example = include_str!("../.env.example");
+        for item in dotenvy::from_read_iter(example.as_bytes()) {
+            item.expect(".env.example has a line dotenvy can't read");
+        }
+        let quoted = r"YTDLP_PATH='C:\Users\you\yt-dlp.exe'";
+        let (_, value) = dotenvy::from_read_iter(quoted.as_bytes())
+            .next()
+            .unwrap()
+            .unwrap();
+        assert_eq!(value, r"C:\Users\you\yt-dlp.exe");
+        let unquoted = r"YTDLP_PATH=C:\Users\you\yt-dlp.exe";
+        assert!(
+            dotenvy::from_read_iter(unquoted.as_bytes())
+                .next()
+                .unwrap()
+                .is_err()
+        );
+    }
 }

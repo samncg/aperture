@@ -75,7 +75,7 @@ Copy-Item .env.example .env
 | `DISCORD_TOKEN` | ✅ | The bot token from step 1. |
 | `GUILD_ID` | | Your test server's ID. Commands register there instantly instead of globally, which can take a while to appear. Handy while developing. |
 | `DATABASE_URL` | | Where the SQLite file lives. Defaults to `sqlite:bot.db`. |
-| `YTDLP_PATH` | | Path to `yt-dlp.exe`. Leave empty if yt-dlp is on your PATH. Needed for music. |
+| `YTDLP_PATH` | | Path to `yt-dlp.exe`, in single quotes: `YTDLP_PATH='C:\Tools\yt-dlp.exe'`. Leave empty if yt-dlp is on your PATH. Needed for music. |
 | `SPOTIFY_CLIENT_ID`<br>`SPOTIFY_CLIENT_SECRET` | | From the [Spotify developer dashboard](https://developer.spotify.com/dashboard). Needed only for Spotify albums and playlists; single tracks work without them. |
 | `DASHBOARD_URL`<br>`DISCORD_CLIENT_SECRET` | | Turn on the [web dashboard](#web-dashboard). Leave both empty to keep it off. |
 | `DASHBOARD_BIND` | | Where the dashboard listens. Defaults to `127.0.0.1:8080`, reachable only from the same machine. |
@@ -655,7 +655,7 @@ Highlights arrive by DM, so members need **Allow direct messages from server mem
 <details>
 <summary><b>Music doesn't play</b></summary>
 
-Check that yt-dlp is installed and either on your PATH or set in `YTDLP_PATH`. If YouTube recently changed something, update yt-dlp with `yt-dlp -U` (in Docker, rebuild the image). Recent yt-dlp versions may also need a JavaScript runtime such as [Deno](https://deno.com) for YouTube; see the yt-dlp README. Spotify albums and playlists also need `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`.
+Check that yt-dlp is installed and either on your PATH or set in `YTDLP_PATH`. Windows paths need single quotes (`YTDLP_PATH='C:\Tools\yt-dlp.exe'`): unquoted backslashes stop `.env` loading at that line, and the bot's log names the line it couldn't read. If YouTube recently changed something, update yt-dlp with `yt-dlp -U` (in Docker, rebuild the image). Recent yt-dlp versions may also need a JavaScript runtime such as [Deno](https://deno.com) for YouTube; see the yt-dlp README. Spotify albums and playlists also need `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`.
 </details>
 
 ## Development
