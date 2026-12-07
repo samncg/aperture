@@ -2,6 +2,8 @@
 //! request, that the signed-in member is still in the server and still has
 //! Manage Server there, using the bot's own view of the server.
 
+use std::collections::HashMap;
+
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, patch, post, put};
@@ -263,6 +265,32 @@ fn person(dash: &Dash, guild_id: GuildId, id: i64) -> Value {
     })
 }
 
+/// The most members one request looks up from Discord when the bot hasn't
+/// seen them, so a long list can't run into rate limits.
+const MAX_LOOKUPS: usize = 20;
+
+/// Names and avatars for several members: from the cache where possible,
+/// otherwise looked up from Discord (this also finds people who have left).
+async fn people(dash: &Dash, guild_id: GuildId, ids: Vec<i64>) -> HashMap<i64, Value> {
+    let mut found = HashMap::new();
+    let mut lookups = 0;
+    for id in ids {
+        if id <= 0 || found.contains_key(&id) {
+            continue;
+        }
+        let mut entry = person(dash, guild_id, id);
+        if entry["name"].is_null() && lookups < MAX_LOOKUPS {
+            lookups += 1;
+            if let Ok(user) = db::user_id(id).to_user(&dash.ctx).await {
+                entry["name"] = json!(user.display_name());
+                entry["avatar"] = json!(user.face());
+            }
+        }
+        found.insert(id, entry);
+    }
+    found
+}
+
 /// Everything the dashboard shows for one server.
 async fn guild_json(dash: &Dash, access: &Access) -> Reply {
     let guild_id = access.guild_id;
@@ -357,10 +385,14 @@ async fn guild_json(dash: &Dash, access: &Access) -> Reply {
     let week_ago = util::now() - 7 * util::DAY as i64;
     let (cases, cases_week) = db::moderation::count_cases(pool, guild_id, week_ago).await?;
     let top = db::members::top(pool, guild_id, db::members::Board::Points, 5).await?;
+    let names = people(dash, guild_id, top.iter().map(|(id, _)| *id).collect()).await;
     let top: Vec<Value> = top
         .into_iter()
         .map(|(id, points)| {
-            let mut entry = person(dash, guild_id, id);
+            let mut entry = names
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| person(dash, guild_id, id));
             entry["points"] = json!(points);
             entry["level"] = json!(levels::level_for_points(points));
             entry
@@ -620,6 +652,21 @@ async fn cases(State(dash): State<Dash>, auth: Auth, Path(id): Path<String>) -> 
     let access = access(&dash, &auth, &id).await?;
     let guild_id = access.guild_id;
     let cases = db::moderation::recent_cases(&dash.data.db, guild_id, 50).await?;
+    let names = people(
+        &dash,
+        guild_id,
+        cases
+            .iter()
+            .flat_map(|c| [c.user_id, c.moderator_id])
+            .collect(),
+    )
+    .await;
+    let name = |id: i64| {
+        names
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| person(&dash, guild_id, id))
+    };
     let cases: Vec<Value> = cases
         .into_iter()
         .map(|case| {
@@ -628,8 +675,8 @@ async fn cases(State(dash): State<Dash>, auth: Auth, Path(id): Path<String>) -> 
                 "id": case.case_id,
                 "action": case.action,
                 "label": action.label(),
-                "user": person(&dash, guild_id, case.user_id),
-                "moderator": person(&dash, guild_id, case.moderator_id),
+                "user": name(case.user_id),
+                "moderator": name(case.moderator_id),
                 "reason": case.reason,
                 "duration": case.duration_secs.map(|s| util::format_duration(s as u64)),
                 "active": case.active,
