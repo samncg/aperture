@@ -88,6 +88,22 @@ async fn cases_and_warnings() {
         moderation::cases_for_user(&pool, G, A).await.unwrap().len(),
         3
     );
+    let recent = moderation::recent_cases(&pool, G, 2).await.unwrap();
+    assert_eq!(
+        recent.iter().map(|c| c.case_id).collect::<Vec<_>>(),
+        vec![3, 2]
+    );
+    assert_eq!(moderation::count_cases(&pool, G, 0).await.unwrap(), (3, 3));
+    assert_eq!(
+        moderation::count_cases(&pool, G, future).await.unwrap(),
+        (3, 0)
+    );
+    assert_eq!(
+        moderation::count_cases(&pool, GuildId::new(2), 0)
+            .await
+            .unwrap(),
+        (0, 0)
+    );
     assert!(moderation::update_reason(&pool, G, 1, "new").await.unwrap());
     assert_eq!(
         moderation::get_case(&pool, G, 1)

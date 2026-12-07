@@ -276,7 +276,7 @@ pub async fn help(
 
 /// The permissions the invite link asks for: everything the README's setup
 /// steps list.
-const INVITE_PERMISSIONS: u64 = 1_134_159_981_782;
+pub(crate) const INVITE_PERMISSIONS: u64 = 1_134_159_981_782;
 
 /// Show what Aperture is, how it's running and where to find it
 #[poise::command(slash_command, category = "General")]

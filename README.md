@@ -22,6 +22,7 @@
   <a href="#features">Features</a> ·
   <a href="#using-aperture">Using Aperture</a> ·
   <a href="#examples">Examples</a> ·
+  <a href="#web-dashboard">Dashboard</a> ·
   <a href="#hosting">Hosting</a> ·
   <a href="#troubleshooting">Troubleshooting</a> ·
   <a href="#development">Development</a>
@@ -35,6 +36,7 @@ Aperture replaces a handful of single-purpose bots with one that shares a single
 - **Pings only when they matter.** The bot mentions people for reminders, giveaway winners and ticket openers, and nothing else.
 - **Slash commands throughout.** Every feature is a `/command` or a right-click action, and staff commands are hidden from members who can't use them.
 - **Set up in a minute.** `/setup` shows what's configured and lets staff pick channels and roles from menus, without typing a single option.
+- **Or from the browser.** The optional [web dashboard](#web-dashboard) lets anyone with Manage Server change settings after signing in with Discord.
 
 More on the project page: **[ncgg.dev/aperture](https://ncgg.dev/aperture)**.
 
@@ -75,6 +77,8 @@ Copy-Item .env.example .env
 | `DATABASE_URL` | | Where the SQLite file lives. Defaults to `sqlite:bot.db`. |
 | `YTDLP_PATH` | | Path to `yt-dlp.exe`. Leave empty if yt-dlp is on your PATH. Needed for music. |
 | `SPOTIFY_CLIENT_ID`<br>`SPOTIFY_CLIENT_SECRET` | | From the [Spotify developer dashboard](https://developer.spotify.com/dashboard). Needed only for Spotify albums and playlists; single tracks work without them. |
+| `DASHBOARD_URL`<br>`DISCORD_CLIENT_SECRET` | | Turn on the [web dashboard](#web-dashboard). Leave both empty to keep it off. |
+| `DASHBOARD_BIND` | | Where the dashboard listens. Defaults to `127.0.0.1:8080`, reachable only from the same machine. |
 | `RUST_LOG` | | Log level, e.g. `info,serenity=warn`. |
 
 > [!WARNING]
@@ -547,6 +551,33 @@ Pick the parts you want. These need **Manage Server**.
 
 </details>
 
+## Web dashboard
+
+Server staff can change Aperture's settings in the browser instead of with commands. They sign in with Discord, pick a server where they have **Manage Server**, and edit:
+
+- **Logs:** mod, message and member logs, action DMs and ban appeals
+- **Moderation:** automod rules, blocked words, warning expiry and escalations
+- **Protection:** raid level, alt check and verification options
+- **Welcome & roles:** welcome and goodbye channels and messages, auto-role
+- **Levels & economy:** level-up messages, level rewards, voice points and the currency name
+- **Community:** starboard, suggestions and birthdays
+- **Auto-responses**, and a read-only list of the latest **cases**
+
+Changes apply immediately. Each one is checked against the same rules as the slash commands, and noted in the mod log with who made it. Role settings also need **Manage Roles**, and only roles below the person's own highest role can be picked.
+
+The dashboard runs inside the bot, so there's nothing else to install. To turn it on:
+
+1. In the [Developer Portal](https://discord.com/developers/applications), open your app → **OAuth2**.
+   - Under **Redirects**, add your dashboard address followed by `/callback`, e.g. `https://aperture.example.com/callback`.
+   - Copy the **Client Secret** (press **Reset Secret** if you don't have it).
+2. In `.env`, set `DASHBOARD_URL=https://aperture.example.com` and `DISCORD_CLIENT_SECRET=` to the secret. Restart the bot. The log shows `Dashboard listening on 127.0.0.1:8080`.
+3. Put it online with HTTPS. By default the dashboard only listens on this machine, so put a reverse proxy or tunnel in front:
+   - **Caddy** (gets a certificate automatically): a `Caddyfile` with `aperture.example.com { reverse_proxy 127.0.0.1:8080 }`.
+   - **Cloudflare Tunnel** (no open ports, works behind home routers): create a named tunnel in the Cloudflare dashboard, then route `aperture.example.com` to `http://localhost:8080`.
+
+> [!NOTE]
+> Sign-ins are kept in memory, so restarting the bot signs everyone out. The client secret is as sensitive as the bot token: keep it in `.env` only.
+
 ## Hosting
 
 Aperture is one program and one SQLite file, so it runs anywhere: a small VPS, a Raspberry Pi or a spare PC.
@@ -560,6 +591,8 @@ docker compose logs -f
 ```
 
 The image includes yt-dlp, keeps the database in the `aperture-data` volume, and runs as a non-root user. Update with `git pull` and the same `up` command.
+
+With the [web dashboard](#web-dashboard) on, Compose publishes it on `127.0.0.1:8080` of the host, ready for a reverse proxy or tunnel.
 
 ### Without Docker (Linux, systemd)
 
@@ -657,6 +690,8 @@ src/
   error.rs             friendly error replies
   util.rs              duration and date parsing, Discord error codes
   db/                  queries, one file per area (with tests)
+  dashboard/           web dashboard: Discord sign-in, settings API and checks,
+                       and the page itself in web/ (built into the binary)
   events/              automod, message and member logs, audit log, joins, raids and alts,
                        voice and temp rooms, starboard, counting and word chain,
                        auto-responders, AFK, highlights, sticky messages, onboarding

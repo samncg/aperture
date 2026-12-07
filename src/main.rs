@@ -1,6 +1,7 @@
 mod card;
 mod commands;
 mod components;
+mod dashboard;
 mod data;
 mod db;
 mod error;
@@ -59,6 +60,13 @@ async fn main() {
     let db_for_shutdown = pool.clone();
     let data = Data::new(pool);
     let dev_guild = dev_guild_id();
+    let dashboard = match dashboard::Config::from_env() {
+        Ok(config) => config,
+        Err(e) => {
+            error!("The dashboard is off: {e}");
+            None
+        }
+    };
 
     let framework = poise::Framework::builder()
         .options(poise::FrameworkOptions {
@@ -88,6 +96,10 @@ async fn main() {
 
                 let bot = User::clone(&ready.user);
                 tasks::spawn(ctx.clone(), data.clone(), bot);
+                if let Some(config) = dashboard {
+                    let client_id = ready.application.id.get();
+                    dashboard::spawn(config, ctx.clone(), data.clone(), client_id);
+                }
                 Ok(data)
             })
         })

@@ -98,6 +98,37 @@ pub async fn cases_for_user(
     .await
 }
 
+/// The server's latest cases, newest first.
+pub async fn recent_cases(
+    pool: &SqlitePool,
+    guild_id: GuildId,
+    limit: i64,
+) -> Result<Vec<Case>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT case_id, action, user_id, moderator_id, reason, duration_secs, active, created_at
+         FROM cases WHERE guild_id = ? ORDER BY case_id DESC LIMIT ?",
+    )
+    .bind(guild_id.sql())
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+/// How many cases the server has, and how many were opened since `since`.
+pub async fn count_cases(
+    pool: &SqlitePool,
+    guild_id: GuildId,
+    since: i64,
+) -> Result<(i64, i64), sqlx::Error> {
+    sqlx::query_as(
+        "SELECT COUNT(*), COALESCE(SUM(created_at >= ?), 0) FROM cases WHERE guild_id = ?",
+    )
+    .bind(since)
+    .bind(guild_id.sql())
+    .fetch_one(pool)
+    .await
+}
+
 /// Uncleared warnings created after `since` (see `GuildConfig::warning_cutoff`).
 pub async fn active_warnings(
     pool: &SqlitePool,

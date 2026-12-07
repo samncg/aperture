@@ -6,7 +6,7 @@ mod duel;
 mod economy;
 mod fun;
 mod games;
-mod general;
+pub(crate) mod general;
 mod giveaways;
 mod jobs;
 mod levels;

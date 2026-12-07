@@ -42,4 +42,6 @@ ENV DATABASE_URL=sqlite:/data/bot.db \
     YTDLP_PATH=/usr/local/bin/yt-dlp \
     RUST_LOG=info,serenity=warn
 VOLUME ["/data"]
+# The web dashboard, when DASHBOARD_URL is set.
+EXPOSE 8080
 CMD ["aperture"]

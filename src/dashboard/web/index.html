@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="robots" content="noindex">
+  <title>Aperture dashboard</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Azeret+Mono:wght@300..700&family=Martian+Mono:wdth,wght@75..112.5,100..800&display=swap">
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="bar">
+    <a class="brand" href="#/">
+      <img src="/favicon.svg" alt="" width="22" height="22">
+      <span>aperture<span class="brand__sep">/</span>dashboard</span>
+    </a>
+    <div class="bar__end" id="account"></div>
+  </header>
+  <main id="main" tabindex="-1">
+    <div class="loading" role="status">Loading…</div>
+  </main>
+  <div class="savebar" id="savebar" hidden>
+    <p><span class="dot" aria-hidden="true"></span><span id="savebar-text">Unsaved changes</span></p>
+    <div class="savebar__actions">
+      <button class="act act--sm" type="button" id="discard">discard</button>
+      <button class="act act--sm act--primary" type="button" id="save">save changes</button>
+    </div>
+  </div>
+  <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+  <noscript><p class="noscript">The dashboard needs JavaScript.</p></noscript>
+</body>
+</html>
